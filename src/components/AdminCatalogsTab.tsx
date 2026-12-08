@@ -22,8 +22,10 @@ import {
 } from 'lucide-react';
 import { refreshAllCatalogs, saveCatalog } from '../services/gasClient';
 import {
+  AP_FRONT_ID,
   FRONT_CONFIGS,
   getGroupLabel,
+  getGroupSchema,
   normalizeGroup,
   parseUserGroups,
   type CatalogItem,
@@ -62,10 +64,13 @@ const SKILL_FRENTES = FRONT_CONFIGS.filter((f) => f.hasSkill).map((f) => ({
   label: f.label,
 }));
 
-const ACTIVITY_FRENTES = FRONT_CONFIGS.filter((f) => f.hasActivityDropdown).map((f) => ({
-  value: f.id,
-  label: f.label,
-}));
+const ACTIVITY_FRENTES = [
+  ...FRONT_CONFIGS.filter((f) => f.hasActivityDropdown).map((f) => ({
+    value: f.id,
+    label: f.label,
+  })),
+  { value: AP_FRONT_ID, label: 'Cuadrillas AP' },
+];
 
 const TIPO_CONFIGS: Record<CatalogTipo, TipoConfig> = {
   HORARIO: {
@@ -118,9 +123,21 @@ const TIPO_CONFIGS: Record<CatalogTipo, TipoConfig> = {
     defaultFrente: 'ALL',
     frenteOptions: FRONT_CONFIGS.map((f) => ({ value: f.id, label: f.label })),
   },
+  CARGO: {
+    id: 'CARGO',
+    label: 'Cargos',
+    singular: 'cargo',
+    icon: Briefcase,
+    description:
+      'Cargos de cuadrilla y soporte disponibles para el registro de personal AP (ej. JEFE DE CUADRILLA, OPERARIO, SUPERVISOR).',
+    placeholder: 'ej. JEFE DE CUADRILLA',
+    defaultFrente: AP_FRONT_ID,
+    frenteOptions: [{ value: AP_FRONT_ID, label: 'Cuadrillas AP' }],
+  },
 };
 
-const TIPO_TABS: CatalogTipo[] = ['HORARIO', 'SKILL', 'ACTIVIDAD', 'FRENTE'];
+const STANDARD_TIPO_TABS: CatalogTipo[] = ['HORARIO', 'SKILL', 'ACTIVIDAD', 'FRENTE'];
+const AP_TIPO_TABS: CatalogTipo[] = ['HORARIO', 'CARGO', 'ACTIVIDAD'];
 
 function itemMatchesGroup(it: CatalogItem, targetGroup: OperalogGroup): boolean {
   const itemGroup = normalizeGroup(it.grupo, it.tipo === 'HORARIO' ? 'ALL' : 'BT');
@@ -218,6 +235,15 @@ export function AdminCatalogsTab({
     setIsDirty(false);
     setEditingUid(null);
   }, [catalog]);
+
+  const isApCatalogGroup = getGroupSchema(effectiveGroup) === 'AP';
+  const visibleTipoTabs = isApCatalogGroup ? AP_TIPO_TABS : STANDARD_TIPO_TABS;
+
+  useEffect(() => {
+    if (!visibleTipoTabs.includes(activeTipo)) {
+      setActiveTipo('HORARIO');
+    }
+  }, [visibleTipoTabs, activeTipo]);
 
   const activeConfig = TIPO_CONFIGS[activeTipo];
 
@@ -748,7 +774,7 @@ export function AdminCatalogsTab({
           }}
         >
           <div className="flex items-center gap-1">
-            {TIPO_TABS.map((tipoId) => {
+            {visibleTipoTabs.map((tipoId) => {
               const cfg = TIPO_CONFIGS[tipoId];
               const Icon = cfg.icon;
               const isActive = activeTipo === tipoId;

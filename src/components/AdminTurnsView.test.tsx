@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { AdminTurnsView } from './AdminTurnsView';
 import type { OperalogGroup, TurnRow } from '../types/operalog';
@@ -134,7 +134,7 @@ describe('AdminTurnsView multi-select filters and table sorting', () => {
     downloadAdminTurnsExcelMock.mockClear();
     const contrataGroupMap = new Map<string, OperalogGroup>([
       ['ALFA', 'BT'],
-      ['BETA', 'AP'],
+      ['BETA', 'BT'],
       ['GAMMA', 'MT'],
     ]);
 
@@ -150,7 +150,7 @@ describe('AdminTurnsView multi-select filters and table sorting', () => {
         onSelectedContrataChange={vi.fn()}
         onToast={vi.fn()}
         contrataGroupMap={contrataGroupMap}
-        activeGroup="AP"
+        activeGroup="BT"
       />,
     );
 
@@ -167,7 +167,7 @@ describe('AdminTurnsView multi-select filters and table sorting', () => {
     const [exportedRows, filename, frontLabelMap, passedMap] =
       downloadAdminTurnsExcelMock.mock.calls[0];
     expect(exportedRows).toHaveLength(3);
-    expect(filename).toBe('OperaLog_2026-11-13_AP_ALL.xlsx');
+    expect(filename).toBe('OperaLog_2026-11-13_BT_ALL.xlsx');
     expect(frontLabelMap).toBeInstanceOf(Map);
     expect(passedMap).toBe(contrataGroupMap);
   });
@@ -269,5 +269,111 @@ describe('AdminTurnsView inline cell editing and yellow highlight', () => {
     expect(pastCelularTd?.getAttribute('data-admin-edited')).toBeNull();
     fireEvent.click(screen.getByText('999111222'));
     expect(screen.queryByRole('textbox', { name: /Editar Celular/i })).toBeNull();
+  });
+
+  it('renders AdminApTurnsTable grouped by cuadrillas when activeGroup is AP and separates BT/AP tabs when activeGroup is ALL', async () => {
+    const apRows: TurnRow[] = [
+      {
+        id: 'ap-1',
+        fecha: '2026-12-08',
+        contratista: 'APPA',
+        grupo: 'AP',
+        frente: 'AP_CUADRILLAS',
+        dni: '45471758',
+        nombres: 'CAJAYCUCHO TORRES IVAN',
+        cargo: 'JEFE DE CUADRILLA',
+        usuario_ssam: '',
+        celular: '954 951 033',
+        unidad: 'BUB-795',
+        actividad: 'LÁMPARAS RECLAMOS',
+        skill: '',
+        horario: '07:00 - 23:00',
+        turno: 'DIA',
+        observacion: '',
+        cuadrilla_id: 'C1',
+      },
+      {
+        id: 'ap-2',
+        fecha: '2026-12-08',
+        contratista: 'APPA',
+        grupo: 'AP',
+        frente: 'AP_CUADRILLAS',
+        dni: '76030536',
+        nombres: 'AGÜERO SANTOS CHRISTIAN',
+        cargo: 'OPERARIO',
+        usuario_ssam: '',
+        celular: '954 951 033',
+        unidad: 'BUB-795',
+        actividad: 'LÁMPARAS RECLAMOS',
+        skill: '',
+        horario: '07:00 - 23:00',
+        turno: 'DIA',
+        observacion: '',
+        cuadrilla_id: 'C1',
+      },
+    ];
+
+    const onUpdateCell = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(
+      <AdminTurnsView
+        fecha="2026-12-08"
+        onFechaChange={vi.fn()}
+        contratas={['APPA']}
+        rows={apRows}
+        loading={false}
+        onRefresh={vi.fn()}
+        selectedContrata="ALL"
+        onSelectedContrataChange={vi.fn()}
+        onToast={vi.fn()}
+        activeGroup="AP"
+        canEditToday={true}
+        onUpdateCell={onUpdateCell}
+      />,
+    );
+
+    expect(screen.getByText('DNI')).toBeTruthy();
+    expect(screen.getByText('Unidad')).toBeTruthy();
+    expect(screen.getByText('BUB-795')).toBeTruthy();
+    expect(screen.getByText('C1')).toBeTruthy();
+
+    // Inline edit unidad on AP table
+    fireEvent.click(screen.getByText('BUB-795'));
+    const unidadInput = screen.getByRole('textbox', { name: /Editar Unidad/i });
+    fireEvent.change(unidadInput, { target: { value: 'CAI-870' } });
+    fireEvent.click(screen.getByRole('button', { name: /Guardar Unidad/i }));
+    await waitFor(() => {
+      expect(onUpdateCell).toHaveBeenCalledWith(apRows[0], { unidad: 'CAI-870' });
+    });
+
+    // Mixed ALL view with both BT and AP rows must show separate schema tabs
+    rerender(
+      <AdminTurnsView
+        fecha="2026-12-08"
+        onFechaChange={vi.fn()}
+        contratas={['ALFA', 'APPA']}
+        rows={[sampleRows[0], ...apRows]}
+        loading={false}
+        onRefresh={vi.fn()}
+        selectedContrata="ALL"
+        onSelectedContrataChange={vi.fn()}
+        onToast={vi.fn()}
+        activeGroup="ALL"
+        contrataGroupMap={new Map([['ALFA', 'BT'], ['APPA', 'AP']])}
+      />,
+    );
+
+    const stdTab = screen.getByRole('tab', { name: /Estándar BT \/ MT \(1\)/i });
+    const apTab = screen.getByRole('tab', { name: /Cuadrillas AP \(2\)/i });
+    expect(stdTab).toBeTruthy();
+    expect(apTab).toBeTruthy();
+
+    // Initially shows BT row, not AP row
+    expect(screen.getByText('Carlos Zapata')).toBeTruthy();
+    expect(screen.queryByText('CAJAYCUCHO TORRES IVAN')).toBeNull();
+
+    // Switch to AP tab -> shows AP cuadrillas table
+    fireEvent.click(apTab);
+    expect(screen.getByText('CAJAYCUCHO TORRES IVAN')).toBeTruthy();
+    expect(screen.queryByText('Carlos Zapata')).toBeNull();
   });
 });

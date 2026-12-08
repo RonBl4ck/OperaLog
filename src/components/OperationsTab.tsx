@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   Calendar,
   ClipboardPaste,
@@ -10,13 +11,16 @@ import {
   RefreshCw,
   Save,
   Upload,
+  X,
 } from 'lucide-react';
 import {
+  AP_FRONT_ID,
   CatalogItem,
   ContrataMeta,
   FRONT_CONFIGS,
   FrontType,
   getActiveFrontConfigs,
+  getGroupSchema,
   matchesGroupCatalog,
   normalizeGroup,
   ToastMessage,
@@ -25,17 +29,24 @@ import {
   UserSession,
 } from '../types/operalog';
 import {
+  computeFrontVersions,
   getLastTurn,
   getTodayIsoDate,
   getTurn,
   isPastIsoDate,
   saveTurn,
+  SaveTurnConflictError,
 } from '../services/gasClient';
 import {
   downloadGeneralExcelTemplate,
   parseGeneralExcelWorkbook,
 } from '../utils/excelTemplate';
+import {
+  downloadApExcelTemplate,
+  parseApExcelWorkbook,
+} from '../utils/apExcel';
 import { FrontGridSection } from './FrontGridSection';
+import { ApSquadsGrid } from './ApSquadsGrid';
 
 interface OperationsTabProps {
   user: UserSession;
@@ -47,10 +58,27 @@ interface OperationsTabProps {
   onRowsChange?: (rows: TurnRow[], fecha: string) => void;
 }
 
-const contrataSessionCache = new Map<string, TurnRow[]>();
+interface OperationsCacheEntry {
+  rows: TurnRow[];
+  dirtyFronts: FrontType[];
+  frontVersions: Partial<Record<FrontType, string>>;
+}
+
+interface ConflictState {
+  message: string;
+  conflictingFronts: FrontType[];
+  serverRows: TurnRow[];
+}
+
+const contrataSessionCache = new Map<string, OperationsCacheEntry>();
 
 export function clearOperationsCache(): void {
   contrataSessionCache.clear();
+}
+
+function getFrontLabel(frontId: FrontType): string {
+  if (frontId === AP_FRONT_ID) return 'Cuadrillas AP';
+  return FRONT_CONFIGS.find((f) => f.id === frontId)?.label ?? frontId;
 }
 
 export const OperationsTab: React.FC<OperationsTabProps> = ({
@@ -75,9 +103,16 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
   const initialCacheKey = `${initialFecha ?? getTodayIsoDate()}__${
     isAdmin ? availableContratas[0] : user.contratista
   }`;
-  const [rows, setRows] = useState<TurnRow[]>(
-    () => contrataSessionCache.get(initialCacheKey) ?? [],
+  const initialCached = contrataSessionCache.get(initialCacheKey);
+  const [rows, setRows] = useState<TurnRow[]>(() => initialCached?.rows ?? []);
+  const [dirtyFronts, setDirtyFronts] = useState<Set<FrontType>>(
+    () => new Set(initialCached?.dirtyFronts ?? []),
   );
+  const [frontVersions, setFrontVersions] = useState<Partial<Record<FrontType, string>>>(
+    () => initialCached?.frontVersions ?? {},
+  );
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [conflictState, setConflictState] = useState<ConflictState | null>(null);
   const hydratedKeyRef = useRef<string | null>(
     contrataSessionCache.has(initialCacheKey) ? initialCacheKey : null,
   );
@@ -107,6 +142,8 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
     [catalogs, activeGroup],
   );
 
+  const isApSchema = getGroupSchema(activeGroup) === 'AP';
+
   // Keep non-admin locked to their contratista
   useEffect(() => {
     if (!isAdmin) {
@@ -120,16 +157,30 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
     async (force = false) => {
       const cacheKey = `${fecha}__${contratista}`;
       if (!force && contrataSessionCache.has(cacheKey)) {
+        const cached = contrataSessionCache.get(cacheKey)!;
         hydratedKeyRef.current = cacheKey;
-        setRows(contrataSessionCache.get(cacheKey)!);
+        setRows(cached.rows);
+        setDirtyFronts(new Set(cached.dirtyFronts));
+        setFrontVersions(cached.frontVersions);
+        setSaveError(null);
+        setConflictState(null);
         return;
       }
       setLoadingTurn(true);
       try {
         const data = await getTurn(fecha, contratista, user.rol);
-        contrataSessionCache.set(cacheKey, data);
+        const versions = computeFrontVersions(data);
+        contrataSessionCache.set(cacheKey, {
+          rows: data,
+          dirtyFronts: [],
+          frontVersions: versions,
+        });
         hydratedKeyRef.current = cacheKey;
         setRows(data);
+        setDirtyFronts(new Set());
+        setFrontVersions(versions);
+        setSaveError(null);
+        setConflictState(null);
       } catch (err) {
         onToast({
           type: 'error',
@@ -150,9 +201,25 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
   useEffect(() => {
     const cacheKey = `${fecha}__${contratista}`;
     if (hydratedKeyRef.current !== cacheKey) return;
-    contrataSessionCache.set(cacheKey, rows);
+    contrataSessionCache.set(cacheKey, {
+      rows,
+      dirtyFronts: Array.from(dirtyFronts),
+      frontVersions,
+    });
     onRowsChange?.(rows, fecha);
-  }, [rows, fecha, contratista, onRowsChange]);
+  }, [rows, dirtyFronts, frontVersions, fecha, contratista, onRowsChange]);
+
+  useEffect(() => {
+    if (dirtyFronts.size === 0 || isPastDate) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [dirtyFronts.size, isPastDate]);
 
   const rowsByFront = useMemo(() => {
     const grouped = new Map<FrontType, TurnRow[]>();
@@ -175,6 +242,28 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
         const others = prev.filter((r) => r.frente !== frontId);
         return [...others, ...updatedFrontRows];
       });
+      setDirtyFronts((prev) => {
+        const next = new Set(prev);
+        next.add(frontId);
+        return next;
+      });
+      setSaveError(null);
+      setConflictState(null);
+    },
+    [isPastDate],
+  );
+
+  const handleApRowsChange = useCallback(
+    (updatedApRows: TurnRow[]) => {
+      if (isPastDate) return;
+      setRows(updatedApRows);
+      setDirtyFronts((prev) => {
+        const next = new Set(prev);
+        next.add(AP_FRONT_ID);
+        return next;
+      });
+      setSaveError(null);
+      setConflictState(null);
     },
     [isPastDate],
   );
@@ -191,6 +280,31 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
 
     try {
       const buffer = await file.arrayBuffer();
+
+      if (isApSchema) {
+        const parsedAp = parseApExcelWorkbook(
+          buffer,
+          { fecha, contratista },
+          groupCatalogs,
+        );
+        if (parsedAp.length === 0) {
+          onToast({
+            type: 'info',
+            title: 'Sin datos AP',
+            description:
+              'El archivo Excel no contenía filas válidas de personal AP. La tabla actual no fue modificada.',
+          });
+          return;
+        }
+        handleApRowsChange(parsedAp);
+        onToast({
+          type: 'success',
+          title: 'Excel AP cargado',
+          description: `Se cargaron ${parsedAp.length} registros de personal AP.`,
+        });
+        return;
+      }
+
       const parsedByFront = parseGeneralExcelWorkbook(
         buffer,
         { fecha, contratista },
@@ -216,6 +330,15 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
         );
         return [...preserved, ...incoming];
       });
+      setDirtyFronts((prev) => {
+        const next = new Set(prev);
+        for (const frontId of updatedFrontIds) {
+          next.add(frontId);
+        }
+        return next;
+      });
+      setSaveError(null);
+      setConflictState(null);
 
       const summary = updatedFrontIds
         .map((id) => {
@@ -262,6 +385,21 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
         return;
       }
       setRows(cloned);
+      setDirtyFronts((prev) => {
+        const next = new Set(prev);
+        for (const front of activeFronts) {
+          next.add(front.id);
+        }
+        for (const r of cloned) {
+          next.add(r.frente);
+        }
+        for (const r of rows) {
+          next.add(r.frente);
+        }
+        return next;
+      });
+      setSaveError(null);
+      setConflictState(null);
       onToast({
         type: 'success',
         title: 'Turno clonado',
@@ -278,7 +416,34 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
     }
   };
 
-  const handleSaveTurn = async () => {
+  const handleReloadClick = () => {
+    if (
+      dirtyFronts.size > 0 &&
+      !window.confirm(
+        'Tienes cambios sin guardar. ¿Deseas recargar desde Google Sheets y descartar tus cambios locales?',
+      )
+    ) {
+      return;
+    }
+    void loadTurn(true);
+  };
+
+  const handleLoadServerChanges = () => {
+    if (!conflictState) return;
+    const serverRows = conflictState.serverRows;
+    setRows(serverRows);
+    setFrontVersions(computeFrontVersions(serverRows));
+    setDirtyFronts(new Set());
+    setConflictState(null);
+    setSaveError(null);
+    onToast({
+      type: 'info',
+      title: 'Cambios del servidor cargados',
+      description: 'Se cargó la última versión guardada en Google Sheets.',
+    });
+  };
+
+  const handleSaveTurn = async (options?: { forceOverwrite?: boolean }) => {
     if (isPastDate) {
       onToast({
         type: 'error',
@@ -296,18 +461,32 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
         r.celular.trim() !== '' ||
         act.trim() !== '' ||
         r.skill.trim() !== '' ||
-        r.horario.trim() !== ''
+        r.horario.trim() !== '' ||
+        String(r.dni ?? '').trim() !== '' ||
+        String(r.unidad ?? '').trim() !== ''
       );
     });
 
     for (const row of nonEmptyRows) {
       const cfg = FRONT_CONFIGS.find((c) => c.id === row.frente);
       if (row.horario.trim() === '') {
+        const message = `Falta seleccionar Horario en ${cfg?.label ?? row.frente} (${row.nombres || 'fila sin nombre'}).`;
+        setSaveError(message);
+        setConflictState(null);
         onToast({
           type: 'error',
           title: 'Campos requeridos incompletos',
-          description: `Falta seleccionar Horario en ${cfg?.label ?? row.frente} (${row.nombres || 'fila sin nombre'}).`,
+          description: message,
         });
+        if (typeof document !== 'undefined') {
+          const escapedId =
+            typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+              ? CSS.escape(row.id)
+              : row.id.replace(/"/g, '\\"');
+          document
+            .querySelector(`tr[data-row-id="${escapedId}"]`)
+            ?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        }
         return;
       }
     }
@@ -324,30 +503,80 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
         };
       });
 
+      const scopedFronts = dirtyFronts.size > 0 ? Array.from(dirtyFronts) : undefined;
+      const rowsToSend = scopedFronts
+        ? normalized.filter((r) => dirtyFronts.has(r.frente))
+        : normalized;
+
+      let expectedFrontVersions: Partial<Record<FrontType, string>> | undefined;
+      if (scopedFronts) {
+        expectedFrontVersions = {};
+        for (const f of scopedFronts) {
+          expectedFrontVersions[f] = frontVersions[f] ?? '';
+        }
+      } else if (Object.keys(frontVersions).length > 0) {
+        expectedFrontVersions = { ...frontVersions };
+      }
+
       const res = await saveTurn({
         fecha,
         contratista,
-        rows: normalized,
+        rows: rowsToSend,
         usuario: user.usuario,
         grupo: activeGroup === 'ALL' ? undefined : activeGroup,
+        ...(scopedFronts ? { modifiedFronts: scopedFronts } : {}),
+        ...(expectedFrontVersions && Object.keys(expectedFrontVersions).length > 0
+          ? { expectedFrontVersions }
+          : {}),
+        ...(options?.forceOverwrite ? { forceOverwrite: true } : {}),
       });
 
-      setRows(normalized);
+      const nextRows = Array.isArray(res.rows) ? res.rows : normalized;
+      const nextVersions = Array.isArray(res.rows)
+        ? computeFrontVersions(res.rows)
+        : frontVersions;
+
+      setRows(nextRows);
+      setFrontVersions(nextVersions);
+      setDirtyFronts(new Set());
+      setSaveError(null);
+      setConflictState(null);
       onToast({
         type: 'success',
         title: 'Turno guardado',
         description: `${res.savedCount} registros guardados para ${contratista} (${fecha}).`,
       });
     } catch (err) {
+      if (err instanceof SaveTurnConflictError) {
+        setConflictState({
+          message: err.message,
+          conflictingFronts: err.conflictingFronts,
+          serverRows: err.serverRows,
+        });
+        setSaveError(null);
+        onToast({
+          type: 'error',
+          title: 'Conflicto al guardar turno',
+          description: err.message,
+        });
+        return;
+      }
+      const message = err instanceof Error ? err.message : 'Intente nuevamente.';
+      setSaveError(message);
       onToast({
         type: 'error',
         title: 'Error al guardar turno',
-        description: err instanceof Error ? err.message : 'Intente nuevamente.',
+        description: message,
       });
     } finally {
       setSaving(false);
     }
   };
+
+  const dirtyFrontLabels = useMemo(
+    () => Array.from(dirtyFronts).map(getFrontLabel),
+    [dirtyFronts],
+  );
 
   const totalCount = rows.length;
 
@@ -407,7 +636,7 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
           <input
             ref={generalFileInputRef}
             type="file"
-            accept=".xlsx,.xls"
+            accept={isApSchema ? '.xlsx,.xls,.csv' : '.xlsx,.xls'}
             aria-label="Cargar plantilla Excel general"
             disabled={isPastDate}
             onChange={handleGeneralExcelUpload}
@@ -416,13 +645,21 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
 
           <button
             type="button"
-            onClick={() => void downloadGeneralExcelTemplate(groupCatalogs, activeGroup)}
+            onClick={() =>
+              void (isApSchema
+                ? downloadApExcelTemplate(groupCatalogs)
+                : downloadGeneralExcelTemplate(groupCatalogs, activeGroup))
+            }
             disabled={loadingTurn || saving}
             className="tactile-btn inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-            title="Descargar plantilla Excel general con todos los frentes activos y desplegables"
+            title={
+              isApSchema
+                ? 'Descargar plantilla Excel AP con desplegables'
+                : 'Descargar plantilla Excel general con todos los frentes activos y desplegables'
+            }
           >
             <Download className="w-4 h-4 text-slate-500" />
-            <span>Plantilla general</span>
+            <span>{isApSchema ? 'Plantilla AP' : 'Plantilla general'}</span>
           </button>
 
           <button
@@ -442,7 +679,7 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
 
           <button
             type="button"
-            onClick={() => void loadTurn(true)}
+            onClick={handleReloadClick}
             disabled={loadingTurn || saving}
             className="tactile-btn inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             title="Recargar datos desde Google Sheets"
@@ -468,7 +705,7 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
 
           <button
             type="button"
-            onClick={handleSaveTurn}
+            onClick={() => void handleSaveTurn()}
             disabled={saving || loadingTurn || cloning || isPastDate}
             style={{ backgroundColor: 'var(--pluz-primary)' }}
             className="tactile-btn inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-50 disabled:cursor-not-allowed shadow-xs"
@@ -483,6 +720,77 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Unsaved Changes Banner */}
+      {!isPastDate && dirtyFronts.size > 0 && (
+        <div
+          role="status"
+          className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs sm:text-sm text-amber-900"
+        >
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-700" />
+          <p>
+            <strong>Cambios sin guardar en:</strong> {dirtyFrontLabels.join(', ')}. Presiona &quot;Guardar Turno&quot; para persistirlos en Google Sheets.
+          </p>
+        </div>
+      )}
+
+      {/* Conflict Banner */}
+      {conflictState && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-xs sm:text-sm text-red-900"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-red-700" />
+            <div>
+              <p className="font-semibold">
+                Conflicto detectado en:{' '}
+                {conflictState.conflictingFronts.map(getFrontLabel).join(', ')}
+              </p>
+              <p className="text-red-800 mt-0.5">{conflictState.message}</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleLoadServerChanges}
+              disabled={saving}
+              className="tactile-btn rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-800 hover:bg-red-100/60 disabled:opacity-50"
+            >
+              Cargar cambios del servidor
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSaveTurn({ forceOverwrite: true })}
+              disabled={saving}
+              className="tactile-btn rounded-lg bg-red-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50"
+            >
+              Forzar mi guardado
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Persistent Save / Validation Error Banner */}
+      {saveError && !conflictState && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-xs sm:text-sm text-red-900"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-red-700" />
+            <p>{saveError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSaveError(null)}
+            aria-label="Cerrar alerta de error"
+            className="rounded p-1 text-red-700 hover:bg-red-100"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Read-only Past Date Banner or Excel Paste Tip Banner */}
       {isPastDate ? (
@@ -515,12 +823,36 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
         </div>
       )}
 
-      {/* 7 Front Grid Sections */}
+      {/* Grid Sections: AP unified squad grid vs Standard 7 fronts */}
       {loadingTurn ? (
         <div className="flex items-center justify-center gap-2 rounded-xl border bg-white py-12 text-sm text-slate-500" style={{ borderColor: 'var(--pluz-border)' }}>
           <Loader2 className="w-4 h-4 animate-spin text-[#3C5A9F]" />
           Cargando turno de {contratista} ({fecha})...
         </div>
+      ) : isApSchema ? (
+        <ApSquadsGrid
+          rows={rows}
+          fecha={fecha}
+          contratista={contratista}
+          catalogs={groupCatalogs}
+          readOnly={isPastDate}
+          hasUnsavedChanges={dirtyFronts.has(AP_FRONT_ID)}
+          onChangeRows={handleApRowsChange}
+          onExcelImportSuccess={(count) =>
+            onToast({
+              type: 'success',
+              title: 'Excel AP cargado',
+              description: `Se cargaron ${count} registros de personal AP.`,
+            })
+          }
+          onExcelImportError={(message) =>
+            onToast({
+              type: 'error',
+              title: 'Error al cargar Excel AP',
+              description: message,
+            })
+          }
+        />
       ) : (
         <div className="space-y-4">
           {activeFronts.map((front) => (
@@ -532,6 +864,7 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
               contratista={contratista}
               catalogs={groupCatalogs}
               readOnly={isPastDate}
+              hasUnsavedChanges={dirtyFronts.has(front.id)}
               onChangeRows={handleFrontRowsChange}
               onPasteSuccess={(count, frontLabel) =>
                 onToast({

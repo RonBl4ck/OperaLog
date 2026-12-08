@@ -12,6 +12,7 @@ interface FrontGridSectionProps {
   contratista: string;
   catalogs: CatalogItem[];
   readOnly?: boolean;
+  hasUnsavedChanges?: boolean;
   onChangeRows: (frontId: FrontType, updatedRows: TurnRow[]) => void;
   onPasteSuccess?: (count: number, frontLabel: string) => void;
   onExcelImportSuccess?: (count: number, frontLabel: string) => void;
@@ -37,6 +38,7 @@ export const FrontGridSection: React.FC<FrontGridSectionProps> = ({
   contratista,
   catalogs,
   readOnly = false,
+  hasUnsavedChanges = false,
   onChangeRows,
   onPasteSuccess,
   onExcelImportSuccess,
@@ -234,6 +236,11 @@ export const FrontGridSection: React.FC<FrontGridSectionProps> = ({
           >
             {rows.length}
           </span>
+          {hasUnsavedChanges && (
+            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800 border border-amber-300">
+              Sin guardar
+            </span>
+          )}
         </button>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -346,7 +353,7 @@ export const FrontGridSection: React.FC<FrontGridSectionProps> = ({
                   const missingHorario = row.horario.trim() === '';
 
                   return (
-                    <tr key={row.id} className="hover:bg-slate-50/60">
+                    <tr key={row.id} data-row-id={row.id} className="hover:bg-slate-50/60">
                       <td className="py-2 pl-4 pr-2 text-xs font-medium text-slate-400 tabular-nums">
                         {idx + 1}
                       </td>

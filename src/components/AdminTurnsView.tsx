@@ -21,6 +21,7 @@ import {
 import {
   FRONT_CONFIGS,
   getActiveFrontConfigs,
+  getGroupSchema,
   matchesGroupCatalog,
   type CatalogItem,
   type EditableTurnField,
@@ -31,6 +32,8 @@ import {
   type UserGroupScope,
 } from '../types/operalog';
 import { downloadAdminTurnsExcel } from '../utils/excelTemplate';
+import { downloadAdminApTurnsExcel } from '../utils/apExcel';
+import { AdminApTurnsTable } from './AdminApTurnsTable';
 
 interface AdminTurnsViewProps {
   fecha: string;
@@ -253,6 +256,7 @@ export const AdminTurnsView: React.FC<AdminTurnsViewProps> = ({
   } | null>(null);
   const [draftValue, setDraftValue] = useState<string>('');
   const [savingCell, setSavingCell] = useState<boolean>(false);
+  const [mixedViewTab, setMixedViewTab] = useState<'STANDARD' | 'AP'>('STANDARD');
 
   const isEditable = Boolean(canEditToday && onUpdateCell);
 
@@ -308,13 +312,42 @@ export const AdminTurnsView: React.FC<AdminTurnsViewProps> = ({
         r.celular.toLowerCase().includes(q) ||
         r.skill.toLowerCase().includes(q) ||
         r.horario.toLowerCase().includes(q) ||
-        r.contratista.toLowerCase().includes(q)
+        r.contratista.toLowerCase().includes(q) ||
+        r.actividad.toLowerCase().includes(q) ||
+        String(r.dni ?? '').toLowerCase().includes(q) ||
+        String(r.cargo ?? '').toLowerCase().includes(q) ||
+        String(r.unidad ?? '').toLowerCase().includes(q) ||
+        String(r.turno ?? '').toLowerCase().includes(q) ||
+        String(r.observacion ?? '').toLowerCase().includes(q)
       );
     });
   }, [rows, selectedContratas, selectedFronts, search]);
 
   const resolveRowGroup = (row: TurnRow): OperalogGroup =>
     row.grupo || contrataGroupMap?.get(row.contratista) || 'BT';
+
+  const { standardFilteredRows, apFilteredRows } = useMemo(() => {
+    const std: TurnRow[] = [];
+    const ap: TurnRow[] = [];
+    for (const r of filteredRows) {
+      if (getGroupSchema(r.grupo || contrataGroupMap?.get(r.contratista) || 'BT') === 'AP') {
+        ap.push(r);
+      } else {
+        std.push(r);
+      }
+    }
+    return { standardFilteredRows: std, apFilteredRows: ap };
+  }, [filteredRows, contrataGroupMap]);
+
+  const isApGroupView = getGroupSchema(activeGroup) === 'AP';
+  const showMixedSchemaTabs =
+    !isApGroupView &&
+    (activeGroup === 'ALL' || !activeGroup) &&
+    apFilteredRows.length > 0 &&
+    standardFilteredRows.length > 0;
+  const showingApTable =
+    isApGroupView ||
+    (showMixedSchemaTabs ? mixedViewTab === 'AP' : apFilteredRows.length > 0 && standardFilteredRows.length === 0);
 
   const sortedRows = useMemo(() => {
     if (!sortConfig) return filteredRows;
@@ -351,7 +384,8 @@ export const AdminTurnsView: React.FC<AdminTurnsViewProps> = ({
   };
 
   const handleExportExcel = async () => {
-    if (sortedRows.length === 0) {
+    const targetRows = showingApTable ? apFilteredRows : sortedRows;
+    if (targetRows.length === 0) {
       onToast({
         type: 'info',
         title: 'Sin datos para exportar',
@@ -360,7 +394,11 @@ export const AdminTurnsView: React.FC<AdminTurnsViewProps> = ({
       return;
     }
 
-    const groupSuffix = activeGroup && activeGroup !== 'ALL' ? activeGroup : 'ALL';
+    const groupSuffix = showingApTable
+      ? 'AP'
+      : activeGroup && activeGroup !== 'ALL'
+        ? activeGroup
+        : 'ALL';
     const contrataSuffix =
       selectedContratas.length === 0
         ? 'ALL'
@@ -370,7 +408,19 @@ export const AdminTurnsView: React.FC<AdminTurnsViewProps> = ({
     const filename = `OperaLog_${fecha}_${groupSuffix}_${contrataSuffix}.xlsx`;
 
     try {
-      await downloadAdminTurnsExcel(sortedRows, filename, frontLabelMap, contrataGroupMap);
+      if (showingApTable) {
+        await downloadAdminApTurnsExcel(targetRows, filename, {
+          includeContrata: selectedContratas.length !== 1,
+          mergeCuadrillas: true,
+        });
+      } else {
+        await downloadAdminTurnsExcel(
+          showMixedSchemaTabs ? standardFilteredRows : sortedRows,
+          filename,
+          frontLabelMap,
+          contrataGroupMap,
+        );
+      }
     } catch (err) {
       onToast({
         type: 'error',
@@ -397,6 +447,11 @@ export const AdminTurnsView: React.FC<AdminTurnsViewProps> = ({
     actividad: 'Actividad',
     skill: 'Skill',
     horario: 'Horario',
+    dni: 'DNI',
+    cargo: 'Cargo',
+    unidad: 'Unidad',
+    turno: 'Turno',
+    observacion: 'Observación',
   };
 
   const startEditing = (row: TurnRow, field: EditableTurnField) => {
@@ -822,6 +877,38 @@ export const AdminTurnsView: React.FC<AdminTurnsViewProps> = ({
         </div>
       </div>
 
+      {/* Mixed BT/AP schema tabs when Admin views ALL with both groups present */}
+      {showMixedSchemaTabs && (
+        <div className="flex items-center gap-2" role="tablist" aria-label="Formato de tabla por grupo">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mixedViewTab === 'STANDARD'}
+            onClick={() => setMixedViewTab('STANDARD')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+              mixedViewTab === 'STANDARD'
+                ? 'bg-[#3C5A9F] text-white border-[#3C5A9F]'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            Estándar BT / MT ({standardFilteredRows.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mixedViewTab === 'AP'}
+            onClick={() => setMixedViewTab('AP')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+              mixedViewTab === 'AP'
+                ? 'bg-[#3C5A9F] text-white border-[#3C5A9F]'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            Cuadrillas AP ({apFilteredRows.length})
+          </button>
+        </div>
+      )}
+
       {/* Read-only Consolidated Table */}
       <div
         className="rounded-xl border shadow-xs overflow-hidden"
@@ -835,7 +922,7 @@ export const AdminTurnsView: React.FC<AdminTurnsViewProps> = ({
             <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--pluz-primary)' }} />
             <span>Consultando turnos del {fecha}...</span>
           </div>
-        ) : sortedRows.length === 0 ? (
+        ) : (showingApTable ? apFilteredRows : showMixedSchemaTabs ? standardFilteredRows : sortedRows).length === 0 ? (
           <div className="text-center py-14 px-4">
             <p className="text-sm font-semibold" style={{ color: 'var(--pluz-ink)' }}>
               No hay registros para mostrar
@@ -844,6 +931,13 @@ export const AdminTurnsView: React.FC<AdminTurnsViewProps> = ({
               Ninguna contratista ha cargado turnos para el {fecha} con los filtros seleccionados.
             </p>
           </div>
+        ) : showingApTable ? (
+          <AdminApTurnsTable
+            rows={apFilteredRows}
+            canEditToday={canEditToday}
+            catalogs={catalogs}
+            onUpdateCell={onUpdateCell}
+          />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
@@ -888,7 +982,10 @@ export const AdminTurnsView: React.FC<AdminTurnsViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y" style={{ borderColor: 'var(--pluz-border)' }}>
-                {sortedRows.map((row) => {
+                {(showMixedSchemaTabs
+                  ? sortedRows.filter((r) => getGroupSchema(resolveRowGroup(r)) !== 'AP')
+                  : sortedRows
+                ).map((row) => {
                   const rowGroup = resolveRowGroup(row);
                   const groupStyle = GROUP_BADGE_STYLES[rowGroup] ?? {
                     bg: 'rgba(60, 90, 159, 0.1)',

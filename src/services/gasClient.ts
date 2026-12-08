@@ -1,4 +1,5 @@
 import {
+  AP_FRONT_ID,
   CatalogItem,
   ContrataMeta,
   EDITABLE_TURN_FIELDS,
@@ -14,8 +15,17 @@ import {
   parseUserGroups,
 } from '../types/operalog';
 
-const GAS_URL =
-  ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_GAS_URL ?? '').trim();
+function getGasUrl(): string {
+  const fromProcess = (
+    globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }
+  ).process?.env?.VITE_GAS_URL;
+  if (typeof fromProcess === 'string') {
+    return fromProcess.trim();
+  }
+  return (
+    (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_GAS_URL ?? ''
+  ).trim();
+}
 
 const STORAGE_KEYS = {
   CATALOGS: 'operalog_demo_catalogs_v2',
@@ -84,6 +94,14 @@ const DEMO_USERS: DemoUserRecord[] = [
     grupo: 'BT',
   },
   {
+    usuario: 'contrata.appa',
+    pin: '5678',
+    rol: 'CONTRATA',
+    contratista: 'APPA',
+    nombre_mostrar: 'Contrata APPA',
+    grupo: 'AP',
+  },
+  {
     usuario: 'contrata.lumina',
     pin: '5678',
     rol: 'CONTRATA',
@@ -104,6 +122,7 @@ const DEMO_USERS: DemoUserRecord[] = [
 const DEMO_CONTRATAS_META: ContrataMeta[] = [
   { nombre: 'ALFA', grupo: 'BT' },
   { nombre: 'BETA', grupo: 'BT' },
+  { nombre: 'APPA', grupo: 'AP' },
   { nombre: 'LUMINA', grupo: 'AP' },
   { nombre: 'REDES MT', grupo: 'MT' },
 ];
@@ -139,10 +158,24 @@ const DEFAULT_CATALOGS: CatalogItem[] = [
   { tipo: 'SKILL', frente: 'REPARACIONES', valor: 'RED + CNX SUBTERRANEA', orden: 2, activo: true, grupo: 'BT' },
   { tipo: 'SKILL', frente: 'REPARACIONES', valor: 'APOYO REPARACIONES', orden: 3, activo: true, grupo: 'BT' },
 
-  // SAMPLE AP
-  { tipo: 'ACTIVIDAD', frente: 'DESPACHADORES', valor: 'DESPACHO AP', orden: 1, activo: true, grupo: 'AP' },
-  { tipo: 'SKILL', frente: 'RECLAMOS', valor: 'LUMINARIA LED', orden: 1, activo: true, grupo: 'AP' },
-  { tipo: 'SKILL', frente: 'REPARACIONES', valor: 'POSTE Y PASTORAL AP', orden: 1, activo: true, grupo: 'AP' },
+  // AP CATALOGS (HORARIO, CARGO, ACTIVIDAD)
+  { tipo: 'HORARIO', frente: 'ALL', valor: '07:00 - 17:00', orden: 6, activo: true, grupo: 'AP' },
+  { tipo: 'HORARIO', frente: 'ALL', valor: '08:00 - 17:00', orden: 7, activo: true, grupo: 'AP' },
+  { tipo: 'HORARIO', frente: 'ALL', valor: '19:00 - 03:00', orden: 8, activo: true, grupo: 'AP' },
+  { tipo: 'CARGO', frente: 'AP_CUADRILLAS', valor: 'JEFE DE CUADRILLA', orden: 1, activo: true, grupo: 'AP' },
+  { tipo: 'CARGO', frente: 'AP_CUADRILLAS', valor: 'OPERARIO', orden: 2, activo: true, grupo: 'AP' },
+  { tipo: 'CARGO', frente: 'AP_CUADRILLAS', valor: 'AYUDANTE', orden: 3, activo: true, grupo: 'AP' },
+  { tipo: 'CARGO', frente: 'AP_CUADRILLAS', valor: 'CHOFER AYUDANTE', orden: 4, activo: true, grupo: 'AP' },
+  { tipo: 'CARGO', frente: 'AP_CUADRILLAS', valor: 'SUPERVISOR', orden: 5, activo: true, grupo: 'AP' },
+  { tipo: 'CARGO', frente: 'AP_CUADRILLAS', valor: 'COORDINADOR', orden: 6, activo: true, grupo: 'AP' },
+  { tipo: 'CARGO', frente: 'AP_CUADRILLAS', valor: 'DESPACHO', orden: 7, activo: true, grupo: 'AP' },
+  { tipo: 'ACTIVIDAD', frente: 'AP_CUADRILLAS', valor: 'LÁMPARAS RECLAMOS', orden: 1, activo: true, grupo: 'AP' },
+  { tipo: 'ACTIVIDAD', frente: 'AP_CUADRILLAS', valor: 'TABLEROS RECLAMOS', orden: 2, activo: true, grupo: 'AP' },
+  { tipo: 'ACTIVIDAD', frente: 'AP_CUADRILLAS', valor: 'RED SUBT.', orden: 3, activo: true, grupo: 'AP' },
+  { tipo: 'ACTIVIDAD', frente: 'AP_CUADRILLAS', valor: 'POSTES', orden: 4, activo: true, grupo: 'AP' },
+  { tipo: 'ACTIVIDAD', frente: 'AP_CUADRILLAS', valor: 'SUPERVISOR CAPA', orden: 5, activo: true, grupo: 'AP' },
+  { tipo: 'ACTIVIDAD', frente: 'AP_CUADRILLAS', valor: 'COORDINADOR', orden: 6, activo: true, grupo: 'AP' },
+  { tipo: 'ACTIVIDAD', frente: 'AP_CUADRILLAS', valor: 'DESPACHO', orden: 7, activo: true, grupo: 'AP' },
 
   // SAMPLE MT
   { tipo: 'ACTIVIDAD', frente: 'DESPACHADORES', valor: 'DESPACHO MT', orden: 1, activo: true, grupo: 'MT' },
@@ -325,7 +358,7 @@ function buildSeededTurns(): TurnRow[] {
 }
 
 export function isDemoMode(): boolean {
-  return GAS_URL.length === 0;
+  return getGasUrl().length === 0;
 }
 
 function readLocalCatalogs(): CatalogItem[] {
@@ -418,7 +451,7 @@ export function readCachedContratasMeta(): ContrataMeta[] | null {
 }
 
 async function gasGet<T>(action: string, params: Record<string, string> = {}): Promise<T> {
-  const url = new URL(GAS_URL);
+  const url = new URL(getGasUrl());
   url.searchParams.set('action', action);
   for (const [key, value] of Object.entries(params)) {
     url.searchParams.set(key, value);
@@ -440,7 +473,7 @@ async function gasGet<T>(action: string, params: Record<string, string> = {}): P
 }
 
 async function gasPost<T>(action: string, payload: Record<string, unknown>): Promise<T> {
-  const res = await fetch(GAS_URL, {
+  const res = await fetch(getGasUrl(), {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify({ action, ...payload }),
@@ -448,7 +481,27 @@ async function gasPost<T>(action: string, payload: Record<string, unknown>): Pro
   if (!res.ok) {
     throw new Error(`Error HTTP ${res.status} al enviar datos a GAS (${action})`);
   }
-  const data = (await res.json()) as { ok?: boolean; error?: string; data?: T } & T;
+  const data = (await res.json()) as {
+    ok?: boolean;
+    error?: string;
+    code?: string;
+    conflictingFronts?: FrontType[];
+    serverRows?: TurnRow[];
+    data?: T;
+  } & T;
+  if (data && typeof data === 'object' && 'code' in data && data.code === 'CONFLICT') {
+    const conflictingFronts = Array.isArray(data.conflictingFronts)
+      ? data.conflictingFronts
+      : [];
+    const serverRows = Array.isArray(data.serverRows)
+      ? data.serverRows.map(normalizeTurnRow)
+      : [];
+    throw new SaveTurnConflictError(
+      data.error || 'Conflicto de versión al guardar el turno.',
+      conflictingFronts,
+      serverRows,
+    );
+  }
   if (data && typeof data === 'object' && 'error' in data && data.error) {
     throw new Error(data.error);
   }
@@ -664,6 +717,12 @@ function normalizeTurnRow(row: TurnRow): TurnRow {
   const parsedEdited = parseAdminEditedFields(rawEdited);
   return {
     ...row,
+    ...(row.dni !== undefined ? { dni: String(row.dni ?? '').trim() } : {}),
+    ...(row.cargo !== undefined ? { cargo: String(row.cargo ?? '').trim() } : {}),
+    ...(row.unidad !== undefined ? { unidad: String(row.unidad ?? '').trim() } : {}),
+    ...(row.turno !== undefined ? { turno: String(row.turno ?? '').trim() } : {}),
+    ...(row.observacion !== undefined ? { observacion: String(row.observacion ?? '').trim() } : {}),
+    ...(row.cuadrilla_id !== undefined ? { cuadrilla_id: String(row.cuadrilla_id ?? '').trim() } : {}),
     ...(parsedEdited.length > 0 ? { admin_edited_fields: parsedEdited } : { admin_edited_fields: [] }),
   };
 }
@@ -762,17 +821,53 @@ export async function getLastTurn(fecha: string, contratista: string): Promise<T
   return Array.isArray(res) ? res : (res.rows ?? []);
 }
 
+export class SaveTurnConflictError extends Error {
+  readonly code = 'CONFLICT' as const;
+  readonly conflictingFronts: FrontType[];
+  readonly serverRows: TurnRow[];
+
+  constructor(message: string, conflictingFronts: FrontType[], serverRows: TurnRow[]) {
+    super(message);
+    this.name = 'SaveTurnConflictError';
+    this.conflictingFronts = conflictingFronts;
+    this.serverRows = serverRows;
+    Object.setPrototypeOf(this, SaveTurnConflictError.prototype);
+  }
+}
+
 export interface SaveTurnPayload {
   fecha: string;
   contratista: string;
   rows: TurnRow[];
   usuario?: string;
   grupo?: OperalogGroup;
+  modifiedFronts?: FrontType[];
+  expectedFrontVersions?: Partial<Record<FrontType, string>>;
+  forceOverwrite?: boolean;
 }
 
-export async function saveTurn(
-  payload: SaveTurnPayload,
-): Promise<{ ok: boolean; savedCount: number }> {
+export interface SaveTurnResult {
+  ok: boolean;
+  savedCount: number;
+  rows?: TurnRow[];
+  updatedAt?: string;
+}
+
+export function computeFrontVersions(rows: TurnRow[]): Partial<Record<FrontType, string>> {
+  const versions: Partial<Record<FrontType, string>> = {};
+  for (const row of rows) {
+    const front = row.frente;
+    const ts = String(row.updated_at ?? '').trim();
+    if (!front || !ts) continue;
+    const current = versions[front];
+    if (!current || ts > current) {
+      versions[front] = ts;
+    }
+  }
+  return versions;
+}
+
+export async function saveTurn(payload: SaveTurnPayload): Promise<SaveTurnResult> {
   if (isPastIsoDate(payload.fecha)) {
     throw new Error('No se pueden modificar ni guardar registros de días anteriores.');
   }
@@ -781,27 +876,89 @@ export async function saveTurn(
     payload.grupo ?? DEMO_CONTRATA_GROUP_MAP.get(payload.contratista) ?? 'BT';
 
   if (isDemoMode()) {
+    const scopedFronts =
+      payload.modifiedFronts && payload.modifiedFronts.length > 0 ? payload.modifiedFronts : null;
     const all = readLocalTurns();
-    const filtered = all.filter(
+    const existingTurnRows = all.filter(
+      (row) => row.fecha === payload.fecha && row.contratista === payload.contratista,
+    );
+    const currentVersions = computeFrontVersions(existingTurnRows);
+
+    if (!payload.forceOverwrite && payload.expectedFrontVersions) {
+      const frontsToCheck =
+        scopedFronts ?? (Object.keys(payload.expectedFrontVersions) as FrontType[]);
+      const conflictingFronts: FrontType[] = [];
+      for (const f of frontsToCheck) {
+        if (Object.prototype.hasOwnProperty.call(payload.expectedFrontVersions, f)) {
+          const expected = String(payload.expectedFrontVersions[f] ?? '').trim();
+          const current = currentVersions[f] ?? '';
+          if (current !== expected) {
+            conflictingFronts.push(f);
+          }
+        }
+      }
+      if (conflictingFronts.length > 0) {
+        throw new SaveTurnConflictError(
+          'Otro usuario modificó ' +
+            conflictingFronts.join(', ') +
+            ' después de tu última carga.',
+          conflictingFronts,
+          existingTurnRows.map(normalizeTurnRow),
+        );
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const scopedSet = scopedFronts ? new Set(scopedFronts) : null;
+    const otherTurns = all.filter(
       (row) => !(row.fecha === payload.fecha && row.contratista === payload.contratista),
     );
-    const normalizedRows: TurnRow[] = payload.rows.map((row) => ({
+    const preservedSameTurn = scopedSet
+      ? existingTurnRows.filter((row) => !scopedSet.has(row.frente))
+      : [];
+    const keptRows = [...otherTurns, ...preservedSameTurn];
+
+    const incomingRows = scopedSet
+      ? payload.rows.filter((row) => scopedSet.has(row.frente))
+      : payload.rows;
+    const normalizedRows: TurnRow[] = incomingRows.map((row) => ({
       ...row,
       fecha: payload.fecha,
       contratista: payload.contratista,
       grupo: row.grupo ?? resolvedGrupo,
+      updated_at: nowIso,
+      updated_by: payload.usuario ?? '',
     }));
-    writeLocalTurns([...filtered, ...normalizedRows]);
-    return { ok: true, savedCount: normalizedRows.length };
+
+    writeLocalTurns([...keptRows, ...normalizedRows]);
+    const mergedTurnRows = [...preservedSameTurn, ...normalizedRows];
+    return {
+      ok: true,
+      savedCount: normalizedRows.length,
+      rows: mergedTurnRows.map(normalizeTurnRow),
+      updatedAt: nowIso,
+    };
   }
 
-  return gasPost<{ ok: boolean; savedCount: number }>('saveTurn', {
+  const res = await gasPost<SaveTurnResult>('saveTurn', {
     fecha: payload.fecha,
     contratista: payload.contratista,
     rows: payload.rows,
     usuario: payload.usuario ?? '',
     grupo: payload.grupo,
+    ...(payload.modifiedFronts && payload.modifiedFronts.length > 0
+      ? { modifiedFronts: payload.modifiedFronts }
+      : {}),
+    ...(payload.expectedFrontVersions
+      ? { expectedFrontVersions: payload.expectedFrontVersions }
+      : {}),
+    ...(payload.forceOverwrite ? { forceOverwrite: true } : {}),
   });
+
+  return {
+    ...res,
+    ...(Array.isArray(res.rows) ? { rows: res.rows.map(normalizeTurnRow) } : {}),
+  };
 }
 
 export interface UpdateTurnRowPayload {
@@ -1005,5 +1162,32 @@ export function createEmptyTurnRow(
     actividad: fixedActivity ?? '',
     skill: '',
     horario: '',
+  };
+}
+
+export function createEmptyApTurnRow(
+  fecha: string,
+  contratista: string,
+  overrides: Partial<TurnRow> = {},
+): TurnRow {
+  return {
+    id: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    fecha,
+    contratista,
+    grupo: 'AP',
+    frente: AP_FRONT_ID,
+    nombres: '',
+    usuario_ssam: '',
+    celular: '',
+    actividad: '',
+    skill: '',
+    horario: '',
+    dni: '',
+    cargo: '',
+    unidad: '',
+    turno: '',
+    observacion: '',
+    cuadrilla_id: '',
+    ...overrides,
   };
 }

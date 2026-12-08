@@ -1,0 +1,507 @@
+import { describe, expect, it, vi } from 'vitest';
+// @ts-expect-error Node built-ins are available at Vitest runtime without @types/node
+import fs from 'node:fs';
+// @ts-expect-error Node built-ins are available at Vitest runtime without @types/node
+import path from 'node:path';
+// @ts-expect-error Node built-ins are available at Vitest runtime without @types/node
+import vm from 'node:vm';
+
+interface ClearContentCall {
+  row: number;
+  col: number;
+  numRows: number;
+  numCols: number;
+}
+
+class MockSheet {
+  grid: unknown[][];
+  clearContentsCalls = 0;
+  clearContentCalls: ClearContentCall[] = [];
+
+  constructor(initialRows: unknown[][]) {
+    this.grid = initialRows.map((row) => [...row]);
+  }
+
+  private trimTrailingEmptyRows() {
+    while (
+      this.grid.length > 0 &&
+      this.grid[this.grid.length - 1].every((cell) => cell === '' || cell === null || cell === undefined)
+    ) {
+      this.grid.pop();
+    }
+  }
+
+  getDataRange() {
+    return {
+      getValues: () => this.grid.map((row) => [...row]),
+    };
+  }
+
+  clearContents() {
+    this.clearContentsCalls += 1;
+    this.grid = [];
+  }
+
+  appendRow(row: unknown[]) {
+    this.grid.push([...row]);
+  }
+
+  getRange(row: number, col: number, numRows = 1, numCols = 1) {
+    return {
+      setValues: (values: unknown[][]) => {
+        for (let r = 0; r < numRows; r++) {
+          const targetRowIdx = row - 1 + r;
+          while (this.grid.length <= targetRowIdx) {
+            this.grid.push([]);
+          }
+          for (let c = 0; c < numCols; c++) {
+            const targetColIdx = col - 1 + c;
+            while (this.grid[targetRowIdx].length <= targetColIdx) {
+              this.grid[targetRowIdx].push('');
+            }
+            this.grid[targetRowIdx][targetColIdx] = values[r][c];
+          }
+        }
+      },
+      clearContent: () => {
+        this.clearContentCalls.push({ row, col, numRows, numCols });
+        for (let r = 0; r < numRows; r++) {
+          const targetRowIdx = row - 1 + r;
+          if (!this.grid[targetRowIdx]) continue;
+          for (let c = 0; c < numCols; c++) {
+            const targetColIdx = col - 1 + c;
+            if (targetColIdx < this.grid[targetRowIdx].length) {
+              this.grid[targetRowIdx][targetColIdx] = '';
+            }
+          }
+        }
+        this.trimTrailingEmptyRows();
+      },
+      setNumberFormat: () => undefined,
+    };
+  }
+}
+
+const GAS_CODE_PATH = path.resolve('backend-gas', 'Code.gs');
+const GAS_CODE = fs.readFileSync(GAS_CODE_PATH, 'utf8');
+
+const TURN_HEADERS = [
+  'id',
+  'fecha',
+  'contratista',
+  'frente',
+  'nombres',
+  'usuario_ssam',
+  'celular',
+  'actividad',
+  'skill',
+  'horario',
+  'updated_at',
+  'updated_by',
+  'grupo',
+  'admin_edited_fields',
+];
+
+const USER_HEADERS = ['usuario', 'pin', 'rol', 'contratista', 'nombre_mostrar', 'activo', 'grupo', 'ver_historico'];
+const AUDIT_HEADERS = ['timestamp', 'usuario', 'contratista', 'fecha', 'accion', 'detalle'];
+
+function formatDateIso(date: Date): string {
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(date.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getFutureDateIso(): string {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() + 2);
+  return formatDateIso(d);
+}
+
+function createGasHarness(options?: {
+  turnRows?: unknown[][];
+  userRows?: unknown[][];
+  auditRows?: unknown[][];
+  tryLockResult?: boolean;
+}) {
+  const turnosSheet = new MockSheet([TURN_HEADERS, ...(options?.turnRows ?? [])]);
+  const usuariosSheet = new MockSheet([
+    USER_HEADERS,
+    ...(options?.userRows ?? [
+      ['contrata1', '1234', 'CONTRATA', 'ACME', 'ACME Contrata', 'TRUE', 'BT', 'FALSE'],
+      ['admin1', '9999', 'ADMIN', 'ALL', 'Admin', 'TRUE', 'ALL', 'TRUE'],
+    ]),
+  ]);
+  const auditoriaSheet = new MockSheet([AUDIT_HEADERS, ...(options?.auditRows ?? [])]);
+  const catalogosSheet = new MockSheet([['tipo', 'frente', 'valor', 'orden', 'activo', 'grupo']]);
+
+  const sheets: Record<string, MockSheet> = {
+    Turnos_Capacidad: turnosSheet,
+    Usuarios_Contratas: usuariosSheet,
+    Auditoria_Cambios: auditoriaSheet,
+    Catalogos: catalogosSheet,
+  };
+
+  const lock = {
+    waitLock: vi.fn(),
+    tryLock: vi.fn(() => options?.tryLockResult ?? true),
+    releaseLock: vi.fn(),
+  };
+
+  const flush = vi.fn();
+
+  const context: Record<string, unknown> = {
+    SpreadsheetApp: {
+      getActiveSpreadsheet: () => ({
+        getSheetByName: (name: string) => sheets[name] ?? null,
+      }),
+      flush,
+    },
+    LockService: {
+      getScriptLock: () => lock,
+    },
+    ContentService: {
+      MimeType: { JSON: 'application/json' },
+      createTextOutput: (text: string) => ({
+        _text: text,
+        setMimeType() {
+          return this;
+        },
+        getContent() {
+          return this._text;
+        },
+      }),
+    },
+    Utilities: {
+      formatDate: (date: Date) => formatDateIso(date),
+    },
+    Session: {
+      getScriptTimeZone: () => 'UTC',
+    },
+    Date,
+    console,
+  };
+
+  vm.createContext(context);
+  vm.runInContext(GAS_CODE, context);
+
+  const callPost = (payload: Record<string, unknown>) => {
+    const fn = context.doPost as (e: { postData: { contents: string } }) => { getContent: () => string };
+    const res = fn({ postData: { contents: JSON.stringify(payload) } });
+    return JSON.parse(res.getContent()) as Record<string, unknown>;
+  };
+
+  const callGet = (params: Record<string, string>) => {
+    const fn = context.doGet as (e: { parameter: Record<string, string> }) => { getContent: () => string };
+    const res = fn({ parameter: params });
+    return JSON.parse(res.getContent()) as Record<string, unknown>;
+  };
+
+  return {
+    turnosSheet,
+    auditoriaSheet,
+    lock,
+    flush,
+    callPost,
+    callGet,
+  };
+}
+
+describe('GAS Backend (backend-gas/Code.gs) concurrency & persistence', () => {
+  it('merges only modifiedFronts, preserves untouched fronts, and returns merged rows', () => {
+    const fecha = getFutureDateIso();
+    const t0 = '2026-12-08T10:00:00.000Z';
+
+    const harness = createGasHarness({
+      turnRows: [
+        ['r1', fecha, 'ACME', 'RECLAMOS', 'Juan', 'u1', '999', 'ACT1', 'SK1', '07-15', t0, 'contrata1', 'BT', ''],
+        ['t1', fecha, 'ACME', 'TEKO', 'Ana', 'u2', '888', 'ACT2', 'SK2', '07-15', t0, 'contrata1', 'BT', ''],
+        ['p1', fecha, 'ACME', 'REPARACIONES', 'Luis', 'u3', '777', 'ACT3', 'SK3', '07-15', t0, 'contrata1', 'BT', ''],
+      ],
+    });
+
+    const res = harness.callPost({
+      action: 'saveTurn',
+      usuario: 'contrata1',
+      rol: 'CONTRATA',
+      contratista: 'ACME',
+      fecha,
+      modifiedFronts: ['RECLAMOS'],
+      expectedFrontVersions: { RECLAMOS: t0, TEKO: t0, REPARACIONES: t0 },
+      rows: [
+        { id: 'r1', frente: 'RECLAMOS', nombres: 'Juan Updated', usuario_ssam: 'u1', celular: '999', actividad: 'ACT1', skill: 'SK1', horario: '07-15' },
+        { id: 'r2', frente: 'RECLAMOS', nombres: 'Pedro New', usuario_ssam: 'u4', celular: '666', actividad: 'ACT1', skill: 'SK1', horario: '07-15' },
+        // Defensive guard: even if an out-of-scope front row is included, it must not overwrite TEKO
+        { id: 't99', frente: 'TEKO', nombres: 'Should Be Ignored', usuario_ssam: 'u9', celular: '000', actividad: 'ACT2', skill: 'SK2', horario: '07-15' },
+      ],
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.savedCount).toBe(2);
+    expect(res.totalCount).toBe(4);
+    expect(typeof res.updatedAt).toBe('string');
+
+    const returnedRows = res.rows as Array<Record<string, unknown>>;
+    expect(returnedRows).toHaveLength(4);
+    expect(returnedRows.filter((r) => r.frente === 'TEKO').map((r) => r.nombres)).toEqual(['Ana']);
+    expect(returnedRows.filter((r) => r.frente === 'REPARACIONES').map((r) => r.nombres)).toEqual(['Luis']);
+    expect(returnedRows.filter((r) => r.frente === 'RECLAMOS').map((r) => r.nombres)).toEqual([
+      'Juan Updated',
+      'Pedro New',
+    ]);
+    expect(harness.lock.waitLock).toHaveBeenCalledWith(30000);
+  });
+
+  it('returns CONFLICT with conflictingFronts and serverRows on version mismatch without modifying sheet, and succeeds with forceOverwrite', () => {
+    const fecha = getFutureDateIso();
+    const tOld = '2026-12-08T09:00:00.000Z';
+    const tNew = '2026-12-08T10:30:00.000Z';
+
+    const harness = createGasHarness({
+      turnRows: [
+        ['r1', fecha, 'ACME', 'RECLAMOS', 'Server Juan', 'u1', '999', 'ACT1', 'SK1', '07-15', tNew, 'otherUser', 'BT', ''],
+        ['t1', fecha, 'ACME', 'TEKO', 'Server Ana', 'u2', '888', 'ACT2', 'SK2', '07-15', tOld, 'contrata1', 'BT', ''],
+      ],
+    });
+
+    const snapshotBefore = JSON.stringify(harness.turnosSheet.grid);
+
+    const conflictRes = harness.callPost({
+      action: 'saveTurn',
+      usuario: 'contrata1',
+      rol: 'CONTRATA',
+      contratista: 'ACME',
+      fecha,
+      modifiedFronts: ['RECLAMOS'],
+      expectedFrontVersions: { RECLAMOS: tOld },
+      rows: [
+        { id: 'r1', frente: 'RECLAMOS', nombres: 'Stale Edit', usuario_ssam: 'u1', celular: '999', actividad: 'ACT1', skill: 'SK1', horario: '07-15' },
+      ],
+    });
+
+    expect(conflictRes.ok).toBe(false);
+    expect(conflictRes.code).toBe('CONFLICT');
+    expect(conflictRes.conflictingFronts).toEqual(['RECLAMOS']);
+    expect(Array.isArray(conflictRes.serverRows)).toBe(true);
+    expect((conflictRes.serverRows as Array<Record<string, unknown>>)).toHaveLength(2);
+    expect(JSON.stringify(harness.turnosSheet.grid)).toBe(snapshotBefore);
+
+    const forcedRes = harness.callPost({
+      action: 'saveTurn',
+      usuario: 'contrata1',
+      rol: 'CONTRATA',
+      contratista: 'ACME',
+      fecha,
+      modifiedFronts: ['RECLAMOS'],
+      expectedFrontVersions: { RECLAMOS: tOld },
+      forceOverwrite: true,
+      rows: [
+        { id: 'r1', frente: 'RECLAMOS', nombres: 'Forced Edit', usuario_ssam: 'u1', celular: '999', actividad: 'ACT1', skill: 'SK1', horario: '07-15' },
+      ],
+    });
+
+    expect(forcedRes.ok).toBe(true);
+    const forcedRows = forcedRes.rows as Array<Record<string, unknown>>;
+    expect(forcedRows.find((r) => r.frente === 'RECLAMOS')?.nombres).toBe('Forced Edit');
+    expect(forcedRows.find((r) => r.frente === 'TEKO')?.nombres).toBe('Server Ana');
+  });
+
+  it('allows emptying a front when included in modifiedFronts with 0 rows without affecting other fronts', () => {
+    const fecha = getFutureDateIso();
+    const t0 = '2026-12-08T10:00:00.000Z';
+
+    const harness = createGasHarness({
+      turnRows: [
+        ['r1', fecha, 'ACME', 'RECLAMOS', 'Juan', 'u1', '999', 'ACT1', 'SK1', '07-15', t0, 'contrata1', 'BT', ''],
+        ['t1', fecha, 'ACME', 'TEKO', 'Ana', 'u2', '888', 'ACT2', 'SK2', '07-15', t0, 'contrata1', 'BT', ''],
+      ],
+    });
+
+    const res = harness.callPost({
+      action: 'saveTurn',
+      usuario: 'contrata1',
+      rol: 'CONTRATA',
+      contratista: 'ACME',
+      fecha,
+      modifiedFronts: ['RECLAMOS'],
+      expectedFrontVersions: { RECLAMOS: t0 },
+      rows: [],
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.savedCount).toBe(0);
+    expect(res.totalCount).toBe(1);
+    const returnedRows = res.rows as Array<Record<string, unknown>>;
+    expect(returnedRows).toHaveLength(1);
+    expect(returnedRows[0].frente).toBe('TEKO');
+    expect(returnedRows[0].nombres).toBe('Ana');
+  });
+
+  it('never calls sheet.clearContents() in saveTurn, clears only trailing rows with clearContent(), and calls SpreadsheetApp.flush()', () => {
+    const fecha = getFutureDateIso();
+    const t0 = '2026-12-08T10:00:00.000Z';
+
+    const harness = createGasHarness({
+      turnRows: [
+        ['r1', fecha, 'ACME', 'RECLAMOS', 'Juan', 'u1', '999', 'ACT1', 'SK1', '07-15', t0, 'contrata1', 'BT', ''],
+        ['r2', fecha, 'ACME', 'RECLAMOS', 'Pedro', 'u2', '888', 'ACT1', 'SK1', '07-15', t0, 'contrata1', 'BT', ''],
+        ['r3', fecha, 'ACME', 'RECLAMOS', 'Carlos', 'u3', '777', 'ACT1', 'SK1', '07-15', t0, 'contrata1', 'BT', ''],
+      ],
+    });
+
+    const res = harness.callPost({
+      action: 'saveTurn',
+      usuario: 'contrata1',
+      rol: 'CONTRATA',
+      contratista: 'ACME',
+      fecha,
+      modifiedFronts: ['RECLAMOS'],
+      expectedFrontVersions: { RECLAMOS: t0 },
+      rows: [
+        { id: 'r1', frente: 'RECLAMOS', nombres: 'Juan Only', usuario_ssam: 'u1', celular: '999', actividad: 'ACT1', skill: 'SK1', horario: '07-15' },
+      ],
+    });
+
+    expect(res.ok).toBe(true);
+    expect(harness.turnosSheet.clearContentsCalls).toBe(0);
+    expect(harness.turnosSheet.clearContentCalls).toEqual([
+      { row: 3, col: 1, numRows: 2, numCols: TURN_HEADERS.length },
+    ]);
+    expect(harness.flush).toHaveBeenCalledTimes(1);
+    expect(harness.turnosSheet.grid).toHaveLength(2); // header + 1 row
+  });
+
+  it('normalizes fecha, preserves admin_edited_fields on untouched rows and matching IDs, logs front breakdown in Auditoria_Cambios, and uses tryLock in doGet', () => {
+    const fecha = getFutureDateIso();
+    const t0 = '2026-12-08T10:00:00.000Z';
+
+    const harness = createGasHarness({
+      turnRows: [
+        ['r1', fecha, 'ACME', 'RECLAMOS', 'Juan', 'u1', '999', 'ACT1', 'SK1', '07-15', t0, 'contrata1', 'BT', 'celular,horario'],
+        ['t1', fecha, 'ACME', 'TEKO', 'Ana', 'u2', '888', 'ACT2', 'SK2', '07-15', t0, 'contrata1', 'BT', 'nombres'],
+      ],
+    });
+
+    const saveRes = harness.callPost({
+      action: 'saveTurn',
+      usuario: 'contrata1',
+      rol: 'CONTRATA',
+      contratista: 'ACME',
+      fecha: `  ${fecha}  `,
+      modifiedFronts: ['reclamos'],
+      expectedFrontVersions: { RECLAMOS: t0 },
+      rows: [
+        { id: 'r1', frente: 'RECLAMOS', nombres: 'Juan Updated', usuario_ssam: 'u1', celular: '999', actividad: 'ACT1', skill: 'SK1', horario: '07-15' },
+        { id: 'r2', frente: 'RECLAMOS', nombres: 'Luis', usuario_ssam: 'u3', celular: '777', actividad: 'ACT1', skill: 'SK1', horario: '07-15' },
+      ],
+    });
+
+    expect(saveRes.ok).toBe(true);
+    const savedRows = saveRes.rows as Array<Record<string, unknown>>;
+    expect(savedRows.every((r) => r.fecha === fecha)).toBe(true);
+    expect(savedRows.find((r) => r.id === 'r1')?.admin_edited_fields).toEqual(['celular', 'horario']);
+    expect(savedRows.find((r) => r.id === 't1')?.admin_edited_fields).toEqual(['nombres']);
+
+    // Audit log check
+    const auditRow = harness.auditoriaSheet.grid[1];
+    expect(auditRow[3]).toBe(fecha);
+    expect(auditRow[4]).toBe('SAVE_TURN');
+    expect(auditRow[5]).toBe('3 (RECLAMOS:2, TEKO:1)');
+
+    // doGet tryLock check for Turnos_Capacidad reads
+    const getRes = harness.callGet({
+      action: 'getTurn',
+      fecha,
+      contratista: 'ACME',
+      rol: 'CONTRATA',
+    });
+    expect(getRes.ok).toBe(true);
+    expect(harness.lock.tryLock).toHaveBeenCalledWith(5000);
+    expect(harness.lock.releaseLock).toHaveBeenCalled();
+  });
+
+  it('appends AP columns on Turnos_Capacidad without corrupting existing BT rows and supports AP admin edits', () => {
+    const today = formatDateIso(new Date());
+    const t0 = '2026-12-08T10:00:00.000Z';
+
+    const harness = createGasHarness({
+      userRows: [
+        ['contrata1', '1234', 'CONTRATA', 'ACME', 'ACME Contrata', 'TRUE', 'BT', 'FALSE'],
+        ['contrata.appa', '5678', 'CONTRATA', 'APPA', 'Contrata APPA', 'TRUE', 'AP', 'FALSE'],
+        ['admin.ap', '9999', 'ADMIN', 'ALL', 'Admin AP', 'TRUE', 'AP', 'TRUE'],
+      ],
+      turnRows: [
+        ['bt-1', today, 'ACME', 'RECLAMOS', 'Juan BT', 'u1', '999', 'RECLAMISTA', 'TOMA', '07:00 - 23:00', t0, 'contrata1', 'BT', ''],
+      ],
+    });
+
+    const saveRes = harness.callPost({
+      action: 'saveTurn',
+      usuario: 'contrata.appa',
+      rol: 'CONTRATA',
+      contratista: 'APPA',
+      grupo: 'AP',
+      fecha: today,
+      rows: [
+        {
+          id: 'ap-1',
+          frente: 'AP_CUADRILLAS',
+          nombres: 'CAJAYCUCHO TORRES IVAN',
+          usuario_ssam: '',
+          celular: '954 951 033',
+          actividad: 'LÁMPARAS RECLAMOS',
+          skill: '',
+          horario: '07:00 - 23:00',
+          dni: '09547945',
+          cargo: 'JEFE DE CUADRILLA',
+          unidad: 'BUB-795',
+          turno: 'DIA',
+          observacion: 'OK',
+          cuadrilla_id: 'C1',
+        },
+      ],
+    });
+
+    expect(saveRes.ok).toBe(true);
+    const savedRows = saveRes.rows as Array<Record<string, unknown>>;
+    expect(savedRows).toHaveLength(1);
+    expect(savedRows[0].dni).toBe('09547945');
+    expect(savedRows[0].cargo).toBe('JEFE DE CUADRILLA');
+    expect(savedRows[0].unidad).toBe('BUB-795');
+    expect(savedRows[0].turno).toBe('DIA');
+    expect(savedRows[0].observacion).toBe('OK');
+    expect(savedRows[0].cuadrilla_id).toBe('C1');
+
+    // BT row must remain intact
+    const btGet = harness.callGet({
+      action: 'getTurn',
+      fecha: today,
+      contratista: 'ACME',
+      rol: 'CONTRATA',
+    });
+    const btRows = btGet.rows as Array<Record<string, unknown>>;
+    expect(btRows).toHaveLength(1);
+    expect(btRows[0].nombres).toBe('Juan BT');
+    expect(btRows[0].usuario_ssam).toBe('u1');
+
+    // Admin AP can edit AP fields on today's row
+    const editRes = harness.callPost({
+      action: 'updateTurnRow',
+      usuario: 'admin.ap',
+      rol: 'ADMIN',
+      id: 'ap-1',
+      contratista: 'APPA',
+      fecha: today,
+      changes: {
+        unidad: 'CAI-870',
+        observacion: 'Cambio unidad',
+      },
+    });
+    expect(editRes.ok).toBe(true);
+    expect(editRes.changedFields).toEqual(['unidad', 'observacion']);
+    const editedRow = editRes.row as Record<string, unknown>;
+    expect(editedRow.unidad).toBe('CAI-870');
+    expect(editedRow.observacion).toBe('Cambio unidad');
+    expect(editedRow.admin_edited_fields).toEqual(['unidad', 'observacion']);
+  });
+});

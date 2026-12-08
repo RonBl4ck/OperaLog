@@ -27,7 +27,26 @@ export type FrontType =
   | 'DESPACHADORES'
   | 'RECLAMOS'
   | 'TEKO'
-  | 'REPARACIONES';
+  | 'REPARACIONES'
+  | 'AP_CUADRILLAS';
+
+export const AP_FRONT_ID: FrontType = 'AP_CUADRILLAS';
+
+export type GroupSchema = 'STANDARD' | 'AP';
+
+export function getGroupSchema(grupo?: UserGroupScope | null): GroupSchema {
+  return String(grupo ?? '').trim().toUpperCase() === 'AP' ? 'AP' : 'STANDARD';
+}
+
+export const AP_INDIVIDUAL_CARGOS = ['SUPERVISOR', 'COORDINADOR', 'DESPACHO'] as const;
+
+export function inferTurnoFromHorario(horario: string): 'DIA' | 'NOCHE' | '' {
+  const match = /^\s*(\d{1,2}):\d{2}/.exec(String(horario ?? ''));
+  if (!match) return '';
+  const startHour = Number(match[1]);
+  if (Number.isNaN(startHour)) return '';
+  return startHour >= 18 || startHour < 5 ? 'NOCHE' : 'DIA';
+}
 
 export interface FrontConfig {
   id: FrontType;
@@ -121,6 +140,11 @@ export const EDITABLE_TURN_FIELDS = [
   'actividad',
   'skill',
   'horario',
+  'dni',
+  'cargo',
+  'unidad',
+  'turno',
+  'observacion',
 ] as const;
 
 export type EditableTurnField = (typeof EDITABLE_TURN_FIELDS)[number];
@@ -162,13 +186,81 @@ export interface TurnRow {
   actividad: string;
   skill: string;
   horario: string;
+  dni?: string;
+  cargo?: string;
+  unidad?: string;
+  turno?: string;
+  observacion?: string;
+  cuadrilla_id?: string;
   updated_at?: string;
   updated_by?: string;
   admin_edited_fields?: EditableTurnField[];
 }
 
+export interface ApRowGroup {
+  cuadrillaId: string | null;
+  leader: TurnRow;
+  members: TurnRow[];
+  allRows: TurnRow[];
+}
+
+export function isApLeaderCargo(cargo?: string): boolean {
+  const normalized = String(cargo ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toUpperCase();
+  return normalized.includes('JEFE DE CUADRILLA') || normalized.includes('LIDER');
+}
+
+export function groupApRowsByCuadrilla(rows: TurnRow[]): ApRowGroup[] {
+  const groups: ApRowGroup[] = [];
+  const squadMap = new Map<string, TurnRow[]>();
+
+  for (const row of rows) {
+    const squadId = String(row.cuadrilla_id ?? '').trim();
+    if (!squadId) {
+      groups.push({
+        cuadrillaId: null,
+        leader: row,
+        members: [],
+        allRows: [row],
+      });
+      continue;
+    }
+
+    let bucket = squadMap.get(squadId);
+    if (!bucket) {
+      bucket = [];
+      squadMap.set(squadId, bucket);
+      groups.push({
+        cuadrillaId: squadId,
+        leader: row,
+        members: [],
+        allRows: bucket,
+      });
+    }
+    bucket.push(row);
+  }
+
+  return groups.map((group) => {
+    if (!group.cuadrillaId) return group;
+    const leaderIdx = group.allRows.findIndex((r) => isApLeaderCargo(r.cargo));
+    const resolvedIdx = leaderIdx >= 0 ? leaderIdx : 0;
+    const leader = group.allRows[resolvedIdx];
+    const members = group.allRows.filter((_, idx) => idx !== resolvedIdx);
+    const ordered = [leader, ...members];
+    return {
+      cuadrillaId: group.cuadrillaId,
+      leader,
+      members,
+      allRows: ordered,
+    };
+  });
+}
+
 export interface CatalogItem {
-  tipo: 'HORARIO' | 'ACTIVIDAD' | 'SKILL' | 'FRENTE';
+  tipo: 'HORARIO' | 'ACTIVIDAD' | 'SKILL' | 'FRENTE' | 'CARGO';
   frente: string;
   valor: string;
   orden: number;

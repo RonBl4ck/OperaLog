@@ -3,6 +3,7 @@ import type { TurnRow } from '../types/operalog';
 import {
   FIELD_CATEGORIES,
   classifyFieldRow,
+  computeApDashboardStats,
   computeCapacityStats,
   computeFieldDashboardStats,
 } from './capacityStats';
@@ -251,5 +252,26 @@ describe('computeFieldDashboardStats', () => {
       daysCount: 1,
       average: 1,
     });
+  });
+
+  it('computes AP dashboard stats counting cuadrillas, personas, soporte, actividad and turno', () => {
+    const rows: TurnRow[] = [
+      makeRow({ contratista: 'APPA', grupo: 'AP', frente: 'AP_CUADRILLAS', cargo: 'JEFE DE CUADRILLA', actividad: 'LÁMPARAS RECLAMOS', horario: '07:00 - 23:00', turno: 'DIA', cuadrilla_id: 'C1' }),
+      makeRow({ contratista: 'APPA', grupo: 'AP', frente: 'AP_CUADRILLAS', cargo: 'OPERARIO', actividad: 'LÁMPARAS RECLAMOS', horario: '07:00 - 23:00', turno: 'DIA', cuadrilla_id: 'C1' }),
+      makeRow({ contratista: 'APPA', grupo: 'AP', frente: 'AP_CUADRILLAS', cargo: 'CHOFER AYUDANTE', actividad: 'LÁMPARAS RECLAMOS', horario: '07:00 - 23:00', turno: 'DIA', cuadrilla_id: 'C1' }),
+      makeRow({ contratista: 'APPA', grupo: 'AP', frente: 'AP_CUADRILLAS', cargo: 'JEFE DE CUADRILLA', actividad: 'POSTES', horario: '19:00 - 03:00', turno: 'NOCHE', cuadrilla_id: 'C2' }),
+      makeRow({ contratista: 'APPA', grupo: 'AP', frente: 'AP_CUADRILLAS', cargo: 'OPERARIO', actividad: 'POSTES', horario: '19:00 - 03:00', turno: 'NOCHE', cuadrilla_id: 'C2' }),
+      makeRow({ contratista: 'APPA', grupo: 'AP', frente: 'AP_CUADRILLAS', cargo: 'SUPERVISOR', actividad: 'SUPERVISOR CAPA', horario: '08:00 - 17:00', turno: 'DIA', cuadrilla_id: '' }),
+    ];
+
+    const stats = computeApDashboardStats(rows);
+    expect(stats.totalCuadrillas).toBe(2);
+    expect(stats.personasEnCuadrillas).toBe(5);
+    expect(stats.personasSoporte).toBe(1);
+    expect(stats.totalPersonas).toBe(6);
+    expect(stats.byTurno.find((t) => t.turno === 'DIA')).toMatchObject({ cuadrillas: 1, personas: 4 });
+    expect(stats.byTurno.find((t) => t.turno === 'NOCHE')).toMatchObject({ cuadrillas: 1, personas: 2 });
+    expect(stats.matrixRows).toHaveLength(2);
+    expect(stats.matrixTotalsByContrata).toEqual({ APPA: 2 });
   });
 });

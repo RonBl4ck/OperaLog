@@ -112,7 +112,8 @@ describe('AdminCatalogsTab', () => {
     const groupedCatalog: CatalogItem[] = [
       { tipo: 'HORARIO', frente: 'ALL', valor: '06:00 - 22:00', orden: 1, activo: true, grupo: 'ALL' },
       { tipo: 'SKILL', frente: 'RECLAMOS', valor: 'TOMA BT', orden: 1, activo: true, grupo: 'BT' },
-      { tipo: 'SKILL', frente: 'RECLAMOS', valor: 'LUMINARIA LED', orden: 1, activo: true, grupo: 'AP' },
+      { tipo: 'CARGO', frente: 'AP_CUADRILLAS', valor: 'JEFE DE CUADRILLA', orden: 1, activo: true, grupo: 'AP' },
+      { tipo: 'ACTIVIDAD', frente: 'AP_CUADRILLAS', valor: 'LÁMPARAS RECLAMOS', orden: 1, activo: true, grupo: 'AP' },
       { tipo: 'SKILL', frente: 'RECLAMOS', valor: 'SUBESTACION MT', orden: 1, activo: true, grupo: 'MT' },
     ];
 
@@ -140,17 +141,19 @@ describe('AdminCatalogsTab', () => {
     // Switch to Skills tab -> defaults to BT
     fireEvent.click(screen.getByRole('button', { name: /Skills/i }));
     expect(screen.getByText('TOMA BT')).toBeTruthy();
-    expect(screen.queryByText('LUMINARIA LED')).toBeNull();
 
-    // Switch to AP -> shows AP skills
+    // Switch to AP -> shows Cargos and Actividades, hides Skills and Frentes
     fireEvent.click(apBtn);
-    expect(screen.getByText('LUMINARIA LED')).toBeTruthy();
-    expect(screen.queryByText('TOMA BT')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Skills/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Frentes \/ Bloques/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Cargos/i }));
+    expect(screen.getByText('JEFE DE CUADRILLA')).toBeTruthy();
 
-    // Switch to MT -> shows MT skills
+    // Switch to MT -> shows MT skills and Frentes / Bloques
     fireEvent.click(mtBtn);
+    fireEvent.click(screen.getByRole('button', { name: /Skills/i }));
     expect(screen.getByText('SUBESTACION MT')).toBeTruthy();
-    expect(screen.queryByText('LUMINARIA LED')).toBeNull();
+    expect(screen.queryByText('TOMA BT')).toBeNull();
 
     // Switch to Frentes / Bloques tab and initialize group fronts
     fireEvent.click(screen.getByRole('button', { name: /Frentes \/ Bloques/i }));
@@ -171,10 +174,11 @@ describe('AdminCatalogsTab', () => {
     });
   });
 
-  it('locks group-scoped AP admin to AP with a read-only badge', () => {
+  it('locks group-scoped AP admin to AP with a read-only badge and shows AP Cargos tab', () => {
     const groupedCatalog: CatalogItem[] = [
       { tipo: 'SKILL', frente: 'RECLAMOS', valor: 'TOMA BT', orden: 1, activo: true, grupo: 'BT' },
-      { tipo: 'SKILL', frente: 'RECLAMOS', valor: 'LUMINARIA LED', orden: 1, activo: true, grupo: 'AP' },
+      { tipo: 'CARGO', frente: 'AP_CUADRILLAS', valor: 'JEFE DE CUADRILLA', orden: 1, activo: true, grupo: 'AP' },
+      { tipo: 'ACTIVIDAD', frente: 'AP_CUADRILLAS', valor: 'LÁMPARAS RECLAMOS', orden: 1, activo: true, grupo: 'AP' },
     ];
 
     render(
@@ -187,9 +191,10 @@ describe('AdminCatalogsTab', () => {
 
     expect(screen.getByText(/Grupo: Alumbrado Público \(AP\)/i)).toBeTruthy();
     expect(screen.queryByRole('group', { name: 'Seleccionar grupo de catálogo' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Skills/i })).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: /Skills/i }));
-    expect(screen.getByText('LUMINARIA LED')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Cargos/i }));
+    expect(screen.getByText('JEFE DE CUADRILLA')).toBeTruthy();
     expect(screen.queryByText('TOMA BT')).toBeNull();
   });
 });

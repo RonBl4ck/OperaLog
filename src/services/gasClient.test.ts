@@ -303,3 +303,414 @@ describe('GAS cache-busting and sessionStorage revalidation', () => {
     expect(stored.map((item) => item.valor).sort()).toEqual(['KEEP_AP', 'NEW_BT']);
   });
 });
+
+describe('computeFrontVersions', () => {
+  it('computes the lexicographically greatest non-empty updated_at per front', async () => {
+    const { computeFrontVersions } = await import('./gasClient');
+    const today = getTodayIsoDate();
+
+    const versions = computeFrontVersions([
+      {
+        id: '1',
+        fecha: today,
+        contratista: 'ALFA',
+        frente: 'RECLAMOS',
+        nombres: 'A',
+        usuario_ssam: '',
+        celular: '',
+        actividad: '',
+        skill: '',
+        horario: '',
+        updated_at: '2026-12-08T10:00:00.000Z',
+      },
+      {
+        id: '2',
+        fecha: today,
+        contratista: 'ALFA',
+        frente: 'RECLAMOS',
+        nombres: 'B',
+        usuario_ssam: '',
+        celular: '',
+        actividad: '',
+        skill: '',
+        horario: '',
+        updated_at: '2026-12-08T12:30:00.000Z',
+      },
+      {
+        id: '3',
+        fecha: today,
+        contratista: 'ALFA',
+        frente: 'RECLAMOS',
+        nombres: 'C',
+        usuario_ssam: '',
+        celular: '',
+        actividad: '',
+        skill: '',
+        horario: '',
+        updated_at: '2026-12-08T11:15:00.000Z',
+      },
+      {
+        id: '4',
+        fecha: today,
+        contratista: 'ALFA',
+        frente: 'TEKO',
+        nombres: 'D',
+        usuario_ssam: '',
+        celular: '',
+        actividad: '',
+        skill: '',
+        horario: '',
+        updated_at: '   ',
+      },
+      {
+        id: '5',
+        fecha: today,
+        contratista: 'ALFA',
+        frente: 'DESPACHADORES',
+        nombres: 'E',
+        usuario_ssam: '',
+        celular: '',
+        actividad: '',
+        skill: '',
+        horario: '',
+      },
+      {
+        id: '6',
+        fecha: today,
+        contratista: 'ALFA',
+        frente: 'COORDINADORES',
+        nombres: 'F',
+        usuario_ssam: '',
+        celular: '',
+        actividad: '',
+        skill: '',
+        horario: '',
+        updated_at: ' 2026-12-08T09:00:00.000Z ',
+      },
+    ]);
+
+    expect(versions).toEqual({
+      RECLAMOS: '2026-12-08T12:30:00.000Z',
+      COORDINADORES: '2026-12-08T09:00:00.000Z',
+    });
+  });
+});
+
+describe('saveTurn concurrency and front-level merge (Live GAS Mode)', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  async function loadLiveGasClient() {
+    vi.resetModules();
+    vi.stubEnv('VITE_GAS_URL', 'https://script.google.com/macros/s/test-deploy/exec');
+    return import('./gasClient');
+  }
+
+  it('sends modifiedFronts, expectedFrontVersions, and forceOverwrite and normalizes returned rows', async () => {
+    const client = await loadLiveGasClient();
+    const today = client.getTodayIsoDate();
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        savedCount: 1,
+        updatedAt: '2026-12-08T15:00:00.000Z',
+        rows: [
+          {
+            id: 'r1',
+            fecha: today,
+            contratista: 'ALFA',
+            frente: 'RECLAMOS',
+            nombres: 'Pedro',
+            usuario_ssam: 'P1',
+            celular: '999',
+            actividad: 'RECLAMISTA',
+            skill: 'TOMA',
+            horario: '06:00 - 22:00',
+            updated_at: '2026-12-08T15:00:00.000Z',
+            admin_edited_fields: 'celular,horario',
+          },
+        ],
+      }),
+    } as Response);
+
+    const res = await client.saveTurn({
+      fecha: today,
+      contratista: 'ALFA',
+      usuario: 'contrata.alfa',
+      grupo: 'BT',
+      modifiedFronts: ['RECLAMOS'],
+      expectedFrontVersions: { RECLAMOS: '2026-12-08T14:00:00.000Z' },
+      forceOverwrite: true,
+      rows: [
+        {
+          id: 'r1',
+          fecha: today,
+          contratista: 'ALFA',
+          frente: 'RECLAMOS',
+          nombres: 'Pedro',
+          usuario_ssam: 'P1',
+          celular: '999',
+          actividad: 'RECLAMISTA',
+          skill: 'TOMA',
+          horario: '06:00 - 22:00',
+        },
+      ],
+    });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [, init] = fetchSpy.mock.calls[0];
+    const sentBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    expect(sentBody.action).toBe('saveTurn');
+    expect(sentBody.modifiedFronts).toEqual(['RECLAMOS']);
+    expect(sentBody.expectedFrontVersions).toEqual({ RECLAMOS: '2026-12-08T14:00:00.000Z' });
+    expect(sentBody.forceOverwrite).toBe(true);
+
+    expect(res.ok).toBe(true);
+    expect(res.savedCount).toBe(1);
+    expect(res.updatedAt).toBe('2026-12-08T15:00:00.000Z');
+    expect(res.rows?.[0].admin_edited_fields).toEqual(['celular', 'horario']);
+  });
+
+  it('throws SaveTurnConflictError with conflictingFronts and normalized serverRows on CONFLICT response', async () => {
+    const client = await loadLiveGasClient();
+    const today = client.getTodayIsoDate();
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        ok: false,
+        code: 'CONFLICT',
+        error: 'Otro usuario modificó RECLAMOS después de tu última carga.',
+        conflictingFronts: ['RECLAMOS'],
+        serverRows: [
+          {
+            id: 'srv-1',
+            fecha: today,
+            contratista: 'ALFA',
+            frente: 'RECLAMOS',
+            nombres: 'Carlos',
+            usuario_ssam: 'C1',
+            celular: '888',
+            actividad: 'RECLAMISTA',
+            skill: 'TOMA',
+            horario: '06:00 - 22:00',
+            updated_at: '2026-12-08T15:05:00.000Z',
+            admin_edited_fields: 'celular',
+          },
+        ],
+      }),
+    } as Response);
+
+    let caught: unknown;
+    try {
+      await client.saveTurn({
+        fecha: today,
+        contratista: 'ALFA',
+        usuario: 'contrata.alfa',
+        modifiedFronts: ['RECLAMOS'],
+        expectedFrontVersions: { RECLAMOS: '2026-12-08T14:00:00.000Z' },
+        rows: [],
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(client.SaveTurnConflictError);
+    const conflictErr = caught as InstanceType<typeof client.SaveTurnConflictError>;
+    expect(conflictErr.code).toBe('CONFLICT');
+    expect(conflictErr.name).toBe('SaveTurnConflictError');
+    expect(conflictErr.message).toContain('RECLAMOS');
+    expect(conflictErr.conflictingFronts).toEqual(['RECLAMOS']);
+    expect(conflictErr.serverRows).toHaveLength(1);
+    expect(conflictErr.serverRows[0].id).toBe('srv-1');
+    expect(conflictErr.serverRows[0].admin_edited_fields).toEqual(['celular']);
+  });
+});
+
+describe('saveTurn concurrency and front-level merge (Demo Mode)', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    vi.resetModules();
+    localStorage.clear();
+  });
+
+  async function loadDemoGasClient() {
+    vi.resetModules();
+    vi.stubEnv('VITE_GAS_URL', '');
+    localStorage.clear();
+    return import('./gasClient');
+  }
+
+  it('merges only modifiedFronts while preserving untouched fronts', async () => {
+    const client = await loadDemoGasClient();
+    const today = client.getTodayIsoDate();
+
+    const initial = await client.saveTurn({
+      fecha: today,
+      contratista: 'ALFA',
+      usuario: 'contrata.alfa',
+      grupo: 'BT',
+      rows: [
+        {
+          id: 'r-reclamos-1',
+          fecha: today,
+          contratista: 'ALFA',
+          frente: 'RECLAMOS',
+          nombres: 'Juan Reclamos',
+          usuario_ssam: 'JR',
+          celular: '900000001',
+          actividad: 'RECLAMISTA',
+          skill: 'TOMA',
+          horario: '06:00 - 22:00',
+        },
+        {
+          id: 'r-teko-1',
+          fecha: today,
+          contratista: 'ALFA',
+          frente: 'TEKO',
+          nombres: 'Ana Teko',
+          usuario_ssam: 'AT',
+          celular: '900000002',
+          actividad: 'TEKO',
+          skill: 'CNX AEREA + RED AEREA',
+          horario: '07:00 - 23:00',
+        },
+      ],
+    });
+
+    expect(initial.ok).toBe(true);
+    expect(initial.savedCount).toBe(2);
+    expect(initial.updatedAt).toBeTruthy();
+
+    const merged = await client.saveTurn({
+      fecha: today,
+      contratista: 'ALFA',
+      usuario: 'contrata.alfa',
+      grupo: 'BT',
+      modifiedFronts: ['RECLAMOS'],
+      expectedFrontVersions: { RECLAMOS: initial.updatedAt! },
+      rows: [
+        {
+          id: 'r-reclamos-2',
+          fecha: today,
+          contratista: 'ALFA',
+          frente: 'RECLAMOS',
+          nombres: 'Luis Reclamos Actualizado',
+          usuario_ssam: 'LR',
+          celular: '900000009',
+          actividad: 'RECLAMISTA',
+          skill: 'TOMA',
+          horario: '06:00 - 22:00',
+        },
+      ],
+    });
+
+    expect(merged.ok).toBe(true);
+    expect(merged.savedCount).toBe(1);
+    expect(merged.rows).toHaveLength(2);
+    expect(merged.rows?.find((r) => r.frente === 'TEKO')?.nombres).toBe('Ana Teko');
+    expect(merged.rows?.find((r) => r.frente === 'RECLAMOS')?.nombres).toBe(
+      'Luis Reclamos Actualizado',
+    );
+
+    const persisted = await client.getTurn(today, 'ALFA', 'ADMIN');
+    expect(persisted).toHaveLength(2);
+    expect(persisted.find((r) => r.frente === 'TEKO')?.id).toBe('r-teko-1');
+    expect(persisted.find((r) => r.frente === 'RECLAMOS')?.id).toBe('r-reclamos-2');
+  });
+
+  it('detects conflict on stale expectedFrontVersions and allows overwrite when forceOverwrite=true', async () => {
+    const client = await loadDemoGasClient();
+    const today = client.getTodayIsoDate();
+
+    await client.saveTurn({
+      fecha: today,
+      contratista: 'ALFA',
+      usuario: 'contrata.alfa',
+      grupo: 'BT',
+      rows: [
+        {
+          id: 'r-reclamos-1',
+          fecha: today,
+          contratista: 'ALFA',
+          frente: 'RECLAMOS',
+          nombres: 'Version Servidor',
+          usuario_ssam: 'VS',
+          celular: '900000001',
+          actividad: 'RECLAMISTA',
+          skill: 'TOMA',
+          horario: '06:00 - 22:00',
+        },
+      ],
+    });
+
+    let caught: unknown;
+    try {
+      await client.saveTurn({
+        fecha: today,
+        contratista: 'ALFA',
+        usuario: 'contrata.alfa',
+        grupo: 'BT',
+        modifiedFronts: ['RECLAMOS'],
+        expectedFrontVersions: { RECLAMOS: '2020-01-01T00:00:00.000Z' },
+        rows: [
+          {
+            id: 'r-reclamos-local',
+            fecha: today,
+            contratista: 'ALFA',
+            frente: 'RECLAMOS',
+            nombres: 'Version Local',
+            usuario_ssam: 'VL',
+            celular: '900000002',
+            actividad: 'RECLAMISTA',
+            skill: 'TOMA',
+            horario: '06:00 - 22:00',
+          },
+        ],
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(client.SaveTurnConflictError);
+    const conflictErr = caught as InstanceType<typeof client.SaveTurnConflictError>;
+    expect(conflictErr.code).toBe('CONFLICT');
+    expect(conflictErr.conflictingFronts).toEqual(['RECLAMOS']);
+    expect(conflictErr.serverRows).toHaveLength(1);
+    expect(conflictErr.serverRows[0].nombres).toBe('Version Servidor');
+
+    const forced = await client.saveTurn({
+      fecha: today,
+      contratista: 'ALFA',
+      usuario: 'contrata.alfa',
+      grupo: 'BT',
+      modifiedFronts: ['RECLAMOS'],
+      expectedFrontVersions: { RECLAMOS: '2020-01-01T00:00:00.000Z' },
+      forceOverwrite: true,
+      rows: [
+        {
+          id: 'r-reclamos-local',
+          fecha: today,
+          contratista: 'ALFA',
+          frente: 'RECLAMOS',
+          nombres: 'Version Local Forzada',
+          usuario_ssam: 'VL',
+          celular: '900000002',
+          actividad: 'RECLAMISTA',
+          skill: 'TOMA',
+          horario: '06:00 - 22:00',
+        },
+      ],
+    });
+
+    expect(forced.ok).toBe(true);
+    expect(forced.savedCount).toBe(1);
+    expect(forced.rows?.[0].nombres).toBe('Version Local Forzada');
+  });
+});

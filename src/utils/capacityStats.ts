@@ -1,4 +1,10 @@
-import { FRONT_CONFIGS, type FrontType, type TurnRow } from '../types/operalog';
+import {
+  FRONT_CONFIGS,
+  groupApRowsByCuadrilla,
+  inferTurnoFromHorario,
+  type FrontType,
+  type TurnRow,
+} from '../types/operalog';
 
 export interface FrontStat {
   frente: string;
@@ -432,5 +438,179 @@ export function computeFieldDashboardStats(
     companyShare,
     byCategoryCompany,
     byWeekday,
+  };
+}
+
+export interface ApTurnoStat {
+  turno: string;
+  cuadrillas: number;
+  personas: number;
+}
+
+export interface ApActividadStat {
+  actividad: string;
+  cuadrillas: number;
+  personas: number;
+}
+
+export interface ApMatrixRowStat {
+  label: string;
+  countsByContrata: Record<string, number>;
+  total: number;
+}
+
+export interface ApDashboardStats {
+  totalCuadrillas: number;
+  totalPersonas: number;
+  personasEnCuadrillas: number;
+  personasSoporte: number;
+  byTurno: ApTurnoStat[];
+  byActividad: ApActividadStat[];
+  contratas: string[];
+  matrixRows: ApMatrixRowStat[];
+  matrixTotalsByContrata: Record<string, number>;
+}
+
+export function computeApDashboardStats(
+  rows: TurnRow[],
+  options?: {
+    selectedContratas?: string[];
+    allContratas?: string[];
+  },
+): ApDashboardStats {
+  const selectedSet =
+    options?.selectedContratas && options.selectedContratas.length > 0
+      ? new Set(options.selectedContratas)
+      : null;
+
+  const contratasSet = new Set<string>();
+  if (options?.allContratas) {
+    for (const c of options.allContratas) {
+      const trimmed = c.trim();
+      if (trimmed) contratasSet.add(trimmed);
+    }
+  }
+
+  const filtered = rows.filter((r) => {
+    if (!r.nombres.trim() && !String(r.dni ?? '').trim()) return false;
+    const c = r.contratista.trim() || 'SIN CONTRATA';
+    if (selectedSet && !selectedSet.has(c)) return false;
+    contratasSet.add(c);
+    return true;
+  });
+
+  // Scope by fecha + contratista so cuadrilla_ids don't collide across dates or contractors
+  const byScope = new Map<string, TurnRow[]>();
+  for (const r of filtered) {
+    const key = `${r.fecha}__${r.contratista.trim() || 'SIN CONTRATA'}`;
+    let bucket = byScope.get(key);
+    if (!bucket) {
+      bucket = [];
+      byScope.set(key, bucket);
+    }
+    bucket.push(r);
+  }
+
+  let totalCuadrillas = 0;
+  let personasEnCuadrillas = 0;
+  let personasSoporte = 0;
+
+  const turnoMap = new Map<string, ApTurnoStat>();
+  const actividadMap = new Map<string, ApActividadStat>();
+  const matrixMap = new Map<string, Map<string, number>>();
+
+  const ensureTurno = (turno: string): ApTurnoStat => {
+    let entry = turnoMap.get(turno);
+    if (!entry) {
+      entry = { turno, cuadrillas: 0, personas: 0 };
+      turnoMap.set(turno, entry);
+    }
+    return entry;
+  };
+
+  const ensureActividad = (actividad: string): ApActividadStat => {
+    let entry = actividadMap.get(actividad);
+    if (!entry) {
+      entry = { actividad, cuadrillas: 0, personas: 0 };
+      actividadMap.set(actividad, entry);
+    }
+    return entry;
+  };
+
+  for (const scopeRows of byScope.values()) {
+    const groups = groupApRowsByCuadrilla(scopeRows);
+    for (const group of groups) {
+      const contrata = group.leader.contratista.trim() || 'SIN CONTRATA';
+      const actividad = group.leader.actividad.trim() || 'SIN ACTIVIDAD';
+      const turno =
+        String(group.leader.turno ?? '').trim().toUpperCase() ||
+        inferTurnoFromHorario(group.leader.horario || '') ||
+        'SIN TURNO';
+      const count = group.allRows.length;
+
+      const tBucket = ensureTurno(turno);
+      const aBucket = ensureActividad(actividad);
+
+      tBucket.personas += count;
+      aBucket.personas += count;
+
+      if (group.cuadrillaId !== null) {
+        totalCuadrillas += 1;
+        personasEnCuadrillas += count;
+        tBucket.cuadrillas += 1;
+        aBucket.cuadrillas += 1;
+      } else {
+        personasSoporte += count;
+      }
+
+      let rowMap = matrixMap.get(actividad);
+      if (!rowMap) {
+        rowMap = new Map<string, number>();
+        matrixMap.set(actividad, rowMap);
+      }
+      rowMap.set(contrata, (rowMap.get(contrata) ?? 0) + (group.cuadrillaId !== null ? 1 : 0));
+    }
+  }
+
+  const contratas = Array.from(contratasSet).sort((a, b) => a.localeCompare(b));
+  const byTurno = Array.from(turnoMap.values()).sort((a, b) => a.turno.localeCompare(b.turno));
+  const byActividad = Array.from(actividadMap.values()).sort(
+    (a, b) => b.cuadrillas - a.cuadrillas || b.personas - a.personas || a.actividad.localeCompare(b.actividad),
+  );
+
+  const matrixTotalsByContrata: Record<string, number> = {};
+  for (const c of contratas) {
+    matrixTotalsByContrata[c] = 0;
+  }
+
+  const matrixRows: ApMatrixRowStat[] = byActividad
+    .filter((a) => a.cuadrillas > 0)
+    .map((a) => {
+      const m = matrixMap.get(a.actividad) ?? new Map<string, number>();
+      const countsByContrata: Record<string, number> = {};
+      let total = 0;
+      for (const c of contratas) {
+        const val = m.get(c) ?? 0;
+        countsByContrata[c] = val;
+        total += val;
+        matrixTotalsByContrata[c] += val;
+      }
+      return {
+        label: a.actividad,
+        countsByContrata,
+        total,
+      };
+    });
+
+  return {
+    totalCuadrillas,
+    totalPersonas: personasEnCuadrillas + personasSoporte,
+    personasEnCuadrillas,
+    personasSoporte,
+    byTurno,
+    byActividad,
+    contratas,
+    matrixRows,
+    matrixTotalsByContrata,
   };
 }

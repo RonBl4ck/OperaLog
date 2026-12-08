@@ -18,6 +18,20 @@ const EDITABLE_TURN_FIELDS = [
   'actividad',
   'skill',
   'horario',
+  'dni',
+  'cargo',
+  'unidad',
+  'turno',
+  'observacion',
+];
+
+const EXTRA_AP_COLUMNS = [
+  'dni',
+  'cargo',
+  'unidad',
+  'turno',
+  'observacion',
+  'cuadrilla_id',
 ];
 
 function parseAdminEditedFieldsList(raw) {
@@ -52,6 +66,31 @@ function normalizeDateValue(val) {
     return Utilities.formatDate(val, Session.getScriptTimeZone(), 'yyyy-MM-dd');
   }
   return val !== undefined && val !== null ? String(val).trim() : '';
+}
+
+function normalizeUpdatedAt(val) {
+  if (val instanceof Date) {
+    return val.toISOString();
+  }
+  return val !== undefined && val !== null ? String(val).trim() : '';
+}
+
+function rawRowToTurnObject(row, headers, contrataGroupMap) {
+  const obj = {};
+  headers.forEach((h, i) => {
+    const val = row[i];
+    if (val instanceof Date) {
+      obj[h] = h === 'fecha'
+        ? Utilities.formatDate(val, Session.getScriptTimeZone(), 'yyyy-MM-dd')
+        : val.toISOString();
+    } else {
+      obj[h] = val !== undefined && val !== null ? String(val).trim() : '';
+    }
+  });
+  obj.fecha = normalizeDateValue(obj.fecha);
+  obj.grupo = normalizeGroup(obj.grupo, contrataGroupMap[obj.contratista] || 'BT');
+  obj.admin_edited_fields = parseAdminEditedFieldsList(obj.admin_edited_fields);
+  return obj;
 }
 
 function parseGroups(raw, fallback) {
@@ -134,8 +173,15 @@ function sheetToObjects(sheetName) {
 }
 
 function doGet(e) {
+  let lock = null;
+  let hasLock = false;
   try {
     const action = (e.parameter.action || '').trim();
+
+    if (action === 'getTurn' || action === 'getTurnsRange' || action === 'getLastTurn') {
+      lock = LockService.getScriptLock();
+      hasLock = lock.tryLock(5000);
+    }
 
     if (action === 'listUsers') {
       const users = sheetToObjects(SHEETS.USUARIOS)
@@ -299,13 +345,17 @@ function doGet(e) {
     return jsonResponse({ ok: false, error: 'Acción GET no soportada: ' + action });
   } catch (err) {
     return jsonResponse({ ok: false, error: err.message });
+  } finally {
+    if (hasLock && lock) {
+      lock.releaseLock();
+    }
   }
 }
 
 function doPost(e) {
   const lock = LockService.getScriptLock();
   try {
-    lock.waitLock(15000);
+    lock.waitLock(30000);
     const body = JSON.parse(e.postData.contents);
     const action = body.action;
 
@@ -340,17 +390,109 @@ function doPost(e) {
       if (headers.indexOf('grupo') === -1) {
         headers.push('grupo');
       }
+      const idColIdx = headers.indexOf('id') !== -1 ? headers.indexOf('id') : 0;
+      const fechaColIdx = headers.indexOf('fecha') !== -1 ? headers.indexOf('fecha') : 1;
+      const contrataColIdx = headers.indexOf('contratista') !== -1 ? headers.indexOf('contratista') : 2;
+      const frenteColIdx = headers.indexOf('frente') !== -1 ? headers.indexOf('frente') : 3;
+      const updatedAtColIdx = headers.indexOf('updated_at');
       const grupoColIdx = headers.indexOf('grupo');
+      const adminEditedColIdx = headers.indexOf('admin_edited_fields');
 
       const contrataGroupMap = buildContrataGroupMap(sheetToObjects(SHEETS.USUARIOS));
       const defaultTurnGrupo = normalizeGroup(body.grupo, contrataGroupMap[contratista] || 'BT');
       const nowIso = new Date().toISOString();
 
-      const keptRows = data.slice(1)
+      const hasApFields = defaultTurnGrupo === 'AP' || rows.some(item =>
+        EXTRA_AP_COLUMNS.some(col => item && item[col] !== undefined && String(item[col]).trim() !== '')
+      );
+      if (hasApFields) {
+        EXTRA_AP_COLUMNS.forEach(col => {
+          if (headers.indexOf(col) === -1) {
+            headers.push(col);
+          }
+        });
+      }
+
+      const rawModifiedFronts = Array.isArray(body.modifiedFronts)
+        ? body.modifiedFronts
+            .map(f => String(f || '').trim().toUpperCase())
+            .filter(Boolean)
+        : [];
+      const scopedFronts = rawModifiedFronts.length > 0
+        ? [...new Set(rawModifiedFronts)]
+        : null;
+
+      const dataRows = data.slice(1);
+      const existingTurnRows = dataRows.filter(r => {
+        const rowFecha = normalizeDateValue(r[fechaColIdx]);
+        const rowContrata = String(r[contrataColIdx] || '').trim();
+        return rowFecha === normalizedFecha && rowContrata === contratista;
+      });
+
+      const currentFrontVersions = {};
+      existingTurnRows.forEach(r => {
+        const f = String(r[frenteColIdx] || '').trim().toUpperCase();
+        if (!f) return;
+        const ver = updatedAtColIdx !== -1 ? normalizeUpdatedAt(r[updatedAtColIdx]) : '';
+        if (!Object.prototype.hasOwnProperty.call(currentFrontVersions, f) || ver > currentFrontVersions[f]) {
+          currentFrontVersions[f] = ver;
+        }
+      });
+
+      if (!body.forceOverwrite && body.expectedFrontVersions && typeof body.expectedFrontVersions === 'object') {
+        const normalizedExpected = {};
+        Object.keys(body.expectedFrontVersions).forEach(k => {
+          const upperKey = String(k || '').trim().toUpperCase();
+          if (upperKey) {
+            normalizedExpected[upperKey] = String(body.expectedFrontVersions[k] || '').trim();
+          }
+        });
+        const frontsToCheck = scopedFronts
+          ? scopedFronts
+          : Object.keys(normalizedExpected);
+        const conflictingFronts = [];
+        frontsToCheck.forEach(f => {
+          if (!Object.prototype.hasOwnProperty.call(normalizedExpected, f)) return;
+          const currentVer = currentFrontVersions[f] || '';
+          const expectedVer = normalizedExpected[f];
+          if (currentVer !== expectedVer) {
+            conflictingFronts.push(f);
+          }
+        });
+        if (conflictingFronts.length > 0) {
+          const serverRows = existingTurnRows.map(r => rawRowToTurnObject(r, headers, contrataGroupMap));
+          return jsonResponse({
+            ok: false,
+            code: 'CONFLICT',
+            error: 'Otro usuario modificó ' + conflictingFronts.join(', ') + ' después de tu última carga.',
+            conflictingFronts,
+            serverRows,
+          });
+        }
+      }
+
+      const existingAdminEditedById = {};
+      if (adminEditedColIdx !== -1) {
+        existingTurnRows.forEach(r => {
+          const rowId = String(r[idColIdx] || '').trim();
+          const editedVal = r[adminEditedColIdx] !== undefined && r[adminEditedColIdx] !== null
+            ? String(r[adminEditedColIdx]).trim()
+            : '';
+          if (rowId && editedVal) {
+            existingAdminEditedById[rowId] = editedVal;
+          }
+        });
+      }
+
+      const keptRows = dataRows
         .filter(r => {
-          const rowFecha = normalizeDateValue(r[1]);
-          const rowContrata = String(r[2]).trim();
-          return !(rowFecha === fecha && rowContrata === contratista);
+          const rowFecha = normalizeDateValue(r[fechaColIdx]);
+          const rowContrata = String(r[contrataColIdx] || '').trim();
+          const isSameTurn = rowFecha === normalizedFecha && rowContrata === contratista;
+          if (!isSameTurn) return true;
+          if (!scopedFronts) return false;
+          const rowFrente = String(r[frenteColIdx] || '').trim().toUpperCase();
+          return scopedFronts.indexOf(rowFrente) === -1;
         })
         .map(r => {
           const normalized = r.slice(0, headers.length);
@@ -360,10 +502,15 @@ function doPost(e) {
           return normalized;
         });
 
-      const newRows = rows.map((item, idx) => {
+      const rowsToWrite = scopedFronts
+        ? rows.filter(item => scopedFronts.indexOf(String(item.frente || '').trim().toUpperCase()) !== -1)
+        : rows;
+
+      const newRows = rowsToWrite.map((item, idx) => {
+        const rowId = item.id || `${normalizedFecha}_${contratista}_${item.frente}_${idx + 1}`;
         const baseRow = [
-          item.id || `${fecha}_${contratista}_${item.frente}_${idx + 1}`,
-          fecha,
+          rowId,
+          normalizedFecha,
           contratista,
           item.frente || '',
           item.nombres || '',
@@ -379,19 +526,73 @@ function doPost(e) {
           baseRow.push('');
         }
         baseRow[grupoColIdx] = normalizeGroup(item.grupo, defaultTurnGrupo);
+        EXTRA_AP_COLUMNS.forEach(col => {
+          const colIdx = headers.indexOf(col);
+          if (colIdx !== -1) {
+            baseRow[colIdx] = item[col] !== undefined && item[col] !== null ? String(item[col]).trim() : '';
+          }
+        });
+        if (adminEditedColIdx !== -1) {
+          const preserved = existingAdminEditedById[String(rowId).trim()];
+          if (preserved) {
+            baseRow[adminEditedColIdx] = preserved;
+          }
+        }
         return baseRow;
       });
 
       const finalData = [headers, ...keptRows, ...newRows];
-      sheet.clearContents();
-      if (finalData.length > 0) {
-        sheet.getRange(1, 1, finalData.length, headers.length).setValues(finalData);
+      const dniColIdx = headers.indexOf('dni');
+      const celularColIdx = headers.indexOf('celular');
+      if (finalData.length > 1) {
+        if (celularColIdx !== -1) {
+          sheet.getRange(2, celularColIdx + 1, finalData.length - 1, 1).setNumberFormat('@');
+        }
+        if (dniColIdx !== -1) {
+          sheet.getRange(2, dniColIdx + 1, finalData.length - 1, 1).setNumberFormat('@');
+        }
       }
+      sheet.getRange(1, 1, finalData.length, headers.length).setValues(finalData);
+      if (data.length > finalData.length) {
+        const maxCols = Math.max(data[0] ? data[0].length : headers.length, headers.length);
+        sheet.getRange(finalData.length + 1, 1, data.length - finalData.length, maxCols).clearContent();
+      }
+      SpreadsheetApp.flush();
+
+      const mergedTurnRawRows = finalData.slice(1).filter(r => {
+        const rowFecha = normalizeDateValue(r[fechaColIdx]);
+        const rowContrata = String(r[contrataColIdx] || '').trim();
+        return rowFecha === normalizedFecha && rowContrata === contratista;
+      });
+      const frontCounts = {};
+      mergedTurnRawRows.forEach(r => {
+        const f = String(r[frenteColIdx] || '').trim().toUpperCase() || 'SIN_FRENTE';
+        frontCounts[f] = (frontCounts[f] || 0) + 1;
+      });
+      const sortedFronts = Object.keys(frontCounts).sort();
+      const breakdown = sortedFronts.length > 0
+        ? sortedFronts.map(f => f + ':' + frontCounts[f]).join(', ')
+        : 'sin filas';
 
       const auditSheet = getSheet(SHEETS.AUDITORIA);
-      auditSheet.appendRow([nowIso, usuario, contratista, fecha, 'SAVE_TURN', newRows.length]);
+      auditSheet.appendRow([
+        nowIso,
+        usuario,
+        contratista,
+        normalizedFecha,
+        'SAVE_TURN',
+        mergedTurnRawRows.length + ' (' + breakdown + ')',
+      ]);
 
-      return jsonResponse({ ok: true, savedCount: newRows.length });
+      const mergedTurnObjects = mergedTurnRawRows.map(r => rawRowToTurnObject(r, headers, contrataGroupMap));
+
+      return jsonResponse({
+        ok: true,
+        savedCount: newRows.length,
+        totalCount: mergedTurnObjects.length,
+        rows: mergedTurnObjects,
+        updatedAt: nowIso,
+      });
     }
 
     if (action === 'updateTurnRow') {
@@ -446,6 +647,12 @@ function doPost(e) {
         headers.push('admin_edited_fields');
         headersChanged = true;
       }
+      EXTRA_AP_COLUMNS.forEach(col => {
+        if (Object.prototype.hasOwnProperty.call(changes, col) && headers.indexOf(col) === -1) {
+          headers.push(col);
+          headersChanged = true;
+        }
+      });
       if (headersChanged) {
         sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
       }
@@ -521,6 +728,10 @@ function doPost(e) {
         const celularColIdx = headers.indexOf('celular');
         if (celularColIdx !== -1 && changedFields.indexOf('celular') !== -1) {
           sheet.getRange(targetRowNumber, celularColIdx + 1).setNumberFormat('@');
+        }
+        const dniColIdx = headers.indexOf('dni');
+        if (dniColIdx !== -1 && changedFields.indexOf('dni') !== -1) {
+          sheet.getRange(targetRowNumber, dniColIdx + 1).setNumberFormat('@');
         }
         sheet.getRange(targetRowNumber, 1, 1, headers.length).setValues([existingRow]);
 

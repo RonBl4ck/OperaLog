@@ -30,16 +30,18 @@ import {
 } from 'lucide-react';
 import {
   FIELD_CATEGORIES,
+  computeApDashboardStats,
   computeFieldDashboardStats,
   type FieldCategoryId,
 } from '../utils/capacityStats';
 import { copyMatrixAsImage, copyMatrixForExcel } from '../utils/matrixExport';
-import type {
-  CatalogItem,
-  OperalogGroup,
-  TurnRow,
-  UserGroupScope,
-  UserSession,
+import {
+  getGroupSchema,
+  type CatalogItem,
+  type OperalogGroup,
+  type TurnRow,
+  type UserGroupScope,
+  type UserSession,
 } from '../types/operalog';
 
 export interface ChartsTabProps {
@@ -112,6 +114,8 @@ export default function ChartsTab({
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [contratas, rows]);
 
+  const isApGroup = getGroupSchema(activeGroup) === 'AP';
+
   const stats = useMemo(
     () =>
       computeFieldDashboardStats(rows, {
@@ -120,6 +124,17 @@ export default function ChartsTab({
         allContratas: selectedContratas.length > 0 ? selectedContratas : contrataOptions,
       }),
     [rows, selectedContratas, selectedCategories, contrataOptions],
+  );
+
+  const apStats = useMemo(
+    () =>
+      isApGroup
+        ? computeApDashboardStats(rows, {
+            selectedContratas,
+            allContratas: selectedContratas.length > 0 ? selectedContratas : contrataOptions,
+          })
+        : null,
+    [isApGroup, rows, selectedContratas, contrataOptions],
   );
 
   const toggleContrata = (c: string) => {
@@ -691,6 +706,168 @@ export default function ChartsTab({
         </div>
       )}
 
+      {/* AP Dashboard (when activeGroup === 'AP') */}
+      {isApGroup && apStats ? (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div
+              className="rounded-xl border p-4 shadow-2xs"
+              style={{ backgroundColor: 'var(--pluz-surface)', borderColor: 'var(--pluz-border)' }}
+            >
+              <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--pluz-muted)' }}>
+                Total Cuadrillas AP
+              </span>
+              <p className="text-2xl font-bold tabular-nums mt-2" style={{ color: '#3C5A9F' }}>
+                {apStats.totalCuadrillas}
+              </p>
+              <p className="text-[11px] mt-1" style={{ color: 'var(--pluz-muted)' }}>
+                Equipos con Jefe de Cuadrilla
+              </p>
+            </div>
+
+            <div
+              className="rounded-xl border p-4 shadow-2xs"
+              style={{ backgroundColor: 'var(--pluz-surface)', borderColor: 'var(--pluz-border)' }}
+            >
+              <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--pluz-muted)' }}>
+                Personal en Cuadrillas
+              </span>
+              <p className="text-2xl font-bold tabular-nums mt-2" style={{ color: '#6CAB5E' }}>
+                {apStats.personasEnCuadrillas}
+              </p>
+              <p className="text-[11px] mt-1" style={{ color: 'var(--pluz-muted)' }}>
+                Total personal: {apStats.totalPersonas}
+              </p>
+            </div>
+
+            <div
+              className="rounded-xl border p-4 shadow-2xs"
+              style={{ backgroundColor: 'var(--pluz-surface)', borderColor: 'var(--pluz-border)' }}
+            >
+              <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--pluz-muted)' }}>
+                Soporte Individual
+              </span>
+              <p className="text-2xl font-bold tabular-nums mt-2" style={{ color: '#F59E0B' }}>
+                {apStats.personasSoporte}
+              </p>
+              <p className="text-[11px] mt-1" style={{ color: 'var(--pluz-muted)' }}>
+                Supervisores, Coordinadores, Despacho
+              </p>
+            </div>
+
+            <div
+              className="rounded-xl border p-4 shadow-2xs"
+              style={{ backgroundColor: 'var(--pluz-surface)', borderColor: 'var(--pluz-border)' }}
+            >
+              <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--pluz-muted)' }}>
+                Cuadrillas por Turno
+              </span>
+              <div className="mt-2 flex items-baseline gap-3">
+                <span className="text-lg font-bold tabular-nums text-amber-700">
+                  DÍA: {apStats.byTurno.find((t) => t.turno === 'DIA')?.cuadrillas ?? 0}
+                </span>
+                <span className="text-lg font-bold tabular-nums text-indigo-900">
+                  NOCHE: {apStats.byTurno.find((t) => t.turno === 'NOCHE')?.cuadrillas ?? 0}
+                </span>
+              </div>
+              <p className="text-[11px] mt-1" style={{ color: 'var(--pluz-muted)' }}>
+                Distribución operativa
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div
+              className="rounded-xl border overflow-hidden shadow-2xs"
+              style={{ backgroundColor: 'var(--pluz-surface)', borderColor: 'var(--pluz-border)' }}
+            >
+              <div className="px-4 py-2.5" style={{ backgroundColor: '#3C5A9F' }}>
+                <h3 className="text-sm font-bold text-white">
+                  Cuadrillas y Personas por Actividad AP
+                </h3>
+              </div>
+              <div className="p-4">
+                {apStats.byActividad.length === 0 ? (
+                  <p className="text-center py-10 text-xs" style={{ color: 'var(--pluz-muted)' }}>
+                    Sin registros AP en el rango seleccionado.
+                  </p>
+                ) : (
+                  <div className="h-[280px] w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={apStats.byActividad} margin={{ top: 12, right: 16, left: 0, bottom: 24 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                        <XAxis dataKey="actividad" tick={{ fontSize: 10 }} interval={0} angle={-15} textAnchor="end" />
+                        <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                        <Tooltip />
+                        <Legend />
+                        <Bar dataKey="cuadrillas" name="Cuadrillas" fill="#3C5A9F" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="personas" name="Personas" fill="#6CAB5E" radius={[4, 4, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div
+              className="rounded-xl border overflow-hidden shadow-2xs"
+              style={{ backgroundColor: 'var(--pluz-surface)', borderColor: 'var(--pluz-border)' }}
+            >
+              <div className="px-4 py-2.5" style={{ backgroundColor: '#3C5A9F' }}>
+                <h3 className="text-sm font-bold text-white">
+                  Matriz Cuadrillas AP: Actividad vs. Contratista
+                </h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left border-collapse">
+                  <thead>
+                    <tr style={{ backgroundColor: '#EEF2FF', color: '#1E3A8A' }}>
+                      <th className="py-2.5 px-3 font-bold border-b border-slate-200">Actividad</th>
+                      {apStats.contratas.map((c) => (
+                        <th key={c} className="py-2.5 px-2.5 font-bold text-right border-b border-slate-200 whitespace-nowrap">
+                          {c}
+                        </th>
+                      ))}
+                      <th className="py-2.5 px-3 font-bold text-right border-b border-slate-200">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {apStats.matrixRows.map((mRow, idx) => (
+                      <tr key={mRow.label} style={{ backgroundColor: idx % 2 === 1 ? '#F8FAFC' : '#FFFFFF' }}>
+                        <td className="py-2 px-3 font-semibold border-b border-slate-100" style={{ color: 'var(--pluz-ink)' }}>
+                          {mRow.label}
+                        </td>
+                        {apStats.contratas.map((c) => (
+                          <td key={c} className="py-2 px-2.5 text-right tabular-nums border-b border-slate-100">
+                            {mRow.countsByContrata[c] ?? 0}
+                          </td>
+                        ))}
+                        <td className="py-2 px-3 text-right font-bold tabular-nums border-b border-slate-100" style={{ color: '#3C5A9F' }}>
+                          {mRow.total}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr style={{ backgroundColor: '#F1F5F9' }}>
+                      <td className="py-2.5 px-3 font-bold border-t border-slate-300">Total Cuadrillas</td>
+                      {apStats.contratas.map((c) => (
+                        <td key={c} className="py-2.5 px-2.5 text-right font-bold tabular-nums border-t border-slate-300">
+                          {apStats.matrixTotalsByContrata[c] ?? 0}
+                        </td>
+                      ))}
+                      <td className="py-2.5 px-3 text-right font-bold tabular-nums border-t border-slate-300" style={{ color: '#3C5A9F' }}>
+                        {apStats.totalCuadrillas}
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+      <>
       {/* 5 KPI Cards (Solo Campo) */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
         {FIELD_CATEGORIES.map((cat) => {
@@ -927,6 +1104,8 @@ export default function ChartsTab({
           </div>
           {specialtyByCompanyCard}
         </>
+      )}
+      </>
       )}
     </div>
   );
