@@ -440,7 +440,7 @@ export const ApSquadsGrid: React.FC<ApSquadsGridProps> = ({
                               type="text"
                               value={row.unidad ?? ''}
                               disabled={readOnly}
-                              placeholder="Ej. BUB-795"
+                              placeholder="Ej. XXX-999"
                               onChange={(e) => handleFieldChange(row, 'unidad', e.target.value)}
                               className={`${inputBaseClass} border-slate-200 uppercase`}
                             />

@@ -109,7 +109,7 @@ describe('parseApExcelWorkbook', () => {
 });
 
 describe('AP Excel template & export workbooks', () => {
-  it('builds AP template with 10 exact headers and catalog validations', () => {
+  it('builds AP template with 10 exact headers, anonymized sample rows, merged squads, and catalog validations', async () => {
     const wb = buildApTemplateWorkbook(AP_CATALOGS);
     const sheet = wb.getWorksheet('Personal AP');
     expect(sheet).toBeDefined();
@@ -131,6 +131,30 @@ describe('AP Excel template & export workbooks', () => {
       'OBSERVACION',
     ]);
     expect(wb.getWorksheet('Catalogos')).toBeDefined();
+
+    // Verify 44 anonymized example rows (rows 2..45; rows 46..200 only hold data validations)
+    expect(sheet!.getRow(45).getCell(1).value).toBe(44);
+    expect(sheet!.getRow(46).getCell(1).value).toBeNull();
+    expect(sheet!.getRow(2).getCell(2).value).toBe('99999999');
+    expect(sheet!.getRow(2).getCell(3).value).toBe('JUAN');
+    expect(sheet!.getRow(2).getCell(5).value).toBe('999 999 999');
+    expect(sheet!.getRow(2).getCell(6).value).toBe('XXX-999');
+    expect(sheet!.getCell('E2').isMerged).toBe(true);
+    expect(sheet!.getCell('E30').isMerged).toBe(true);
+    expect(sheet!.getCell('E36').isMerged).toBe(true);
+
+    // Round-trip: uploading the generated template parses cleanly into 44 rows (10 squads + 4 individuals)
+    const buffer = (await wb.xlsx.writeBuffer()) as ArrayBuffer;
+    const parsed = parseApExcelWorkbook(
+      buffer,
+      { fecha: '2026-12-10', contratista: 'APPA' },
+      AP_CATALOGS,
+    );
+    expect(parsed).toHaveLength(44);
+    const squadIds = new Set(parsed.map((r) => r.cuadrilla_id).filter(Boolean));
+    expect(squadIds.size).toBe(10);
+    expect(parsed.filter((r) => !r.cuadrilla_id)).toHaveLength(4);
+    expect(parsed.every((r) => r.dni === '99999999' && r.nombres === 'JUAN')).toBe(true);
   });
 
   it('exports AP admin workbook with merged cuadrilla cells when mergeCuadrillas is true', () => {

@@ -308,6 +308,153 @@ async function triggerWorkbookDownload(
   URL.revokeObjectURL(url);
 }
 
+interface ApTemplateBlock {
+  cargos: string[];
+  celular: string;
+  unidad: string;
+  actividad: string;
+  horario: string;
+  turno: 'DIA' | 'NOCHE';
+  observacion?: string;
+  mergeShared?: boolean;
+}
+
+const AP_TEMPLATE_PLACEHOLDER_DNI = '99999999';
+const AP_TEMPLATE_PLACEHOLDER_NOMBRE = 'JUAN';
+
+const AP_TEMPLATE_SAMPLE_BLOCKS: ApTemplateBlock[] = [
+  {
+    cargos: ['JEFE DE CUADRILLA', 'OPERARIO', 'CHOFER AYUDANTE'],
+    celular: '999 999 999',
+    unidad: 'XXX-999',
+    actividad: 'LÁMPARAS RECLAMOS',
+    horario: '07:00 - 23:00',
+    turno: 'DIA',
+    mergeShared: true,
+  },
+  {
+    cargos: ['JEFE DE CUADRILLA', 'OPERARIO', 'CHOFER AYUDANTE'],
+    celular: '999 999 999',
+    unidad: 'XXX-999',
+    actividad: 'LÁMPARAS RECLAMOS',
+    horario: '07:00 - 17:00',
+    turno: 'DIA',
+    mergeShared: true,
+  },
+  {
+    cargos: ['JEFE DE CUADRILLA', 'OPERARIO', 'CHOFER AYUDANTE'],
+    celular: '999 999 999',
+    unidad: 'XXX-999',
+    actividad: 'TABLEROS RECLAMOS',
+    horario: '07:00 - 23:00',
+    turno: 'DIA',
+    mergeShared: true,
+  },
+  {
+    cargos: ['JEFE DE CUADRILLA', 'OPERARIO', 'CHOFER AYUDANTE'],
+    celular: '999 999 999',
+    unidad: 'XXX-999',
+    actividad: 'LÁMPARAS RECLAMOS',
+    horario: '19:00 - 03:00',
+    turno: 'NOCHE',
+    mergeShared: true,
+  },
+  {
+    cargos: ['JEFE DE CUADRILLA', 'OPERARIO', 'CHOFER AYUDANTE'],
+    celular: '999 999 999',
+    unidad: 'XXX-999',
+    actividad: 'LÁMPARAS RECLAMOS',
+    horario: '19:00 - 03:00',
+    turno: 'NOCHE',
+    mergeShared: true,
+  },
+  {
+    cargos: ['JEFE DE CUADRILLA', 'OPERARIO', 'OPERARIO', 'AYUDANTE', 'CHOFER AYUDANTE'],
+    celular: '999 999 999',
+    unidad: 'XXX-999',
+    actividad: 'RED SUBT.',
+    horario: '07:00 - 23:00',
+    turno: 'DIA',
+    mergeShared: true,
+  },
+  {
+    cargos: ['JEFE DE CUADRILLA', 'OPERARIO', 'CHOFER AYUDANTE'],
+    celular: '999 999 999',
+    unidad: 'XXX-999',
+    actividad: 'TABLEROS RECLAMOS',
+    horario: '07:00 - 23:00',
+    turno: 'DIA',
+    mergeShared: true,
+  },
+  {
+    cargos: ['JEFE DE CUADRILLA', 'OPERARIO', 'OPERARIO', 'OPERARIO', 'CHOFER AYUDANTE'],
+    celular: '999 999 999',
+    unidad: 'XXX-999',
+    actividad: 'RED SUBT.',
+    horario: '07:00 - 17:00',
+    turno: 'DIA',
+    mergeShared: true,
+  },
+  {
+    cargos: [
+      'JEFE DE CUADRILLA',
+      'OPERARIO',
+      'AYUDANTE',
+      'OPERARIO',
+      'OPERARIO',
+      'CHOFER AYUDANTE',
+      'CHOFER AYUDANTE',
+    ],
+    celular: '999 999 999',
+    unidad: 'XXX-999 / XXX-999',
+    actividad: 'POSTES',
+    horario: '07:00 - 23:00',
+    turno: 'DIA',
+    mergeShared: true,
+  },
+  {
+    cargos: ['JEFE DE CUADRILLA', 'OPERARIO', 'OPERARIO', 'AYUDANTE', 'CHOFER AYUDANTE'],
+    celular: '999 999 999',
+    unidad: 'XXX-999',
+    actividad: 'RED SUBT.',
+    horario: '07:00 - 23:00',
+    turno: 'DIA',
+    mergeShared: true,
+  },
+  {
+    cargos: ['SUPERVISOR'],
+    celular: '999 999 999',
+    unidad: 'XXX-999',
+    actividad: 'SUPERVISOR CAPA',
+    horario: '08:00 - 17:00',
+    turno: 'DIA',
+  },
+  {
+    cargos: ['COORDINADOR'],
+    celular: '999 999 999',
+    unidad: '-',
+    actividad: 'COORDINADOR',
+    horario: '07:00 - 17:00',
+    turno: 'DIA',
+  },
+  {
+    cargos: ['DESPACHO'],
+    celular: '999 999 999',
+    unidad: '',
+    actividad: 'DESPACHO',
+    horario: '07:00 - 23:00',
+    turno: 'DIA',
+  },
+  {
+    cargos: ['DESPACHO'],
+    celular: '999 999 999',
+    unidad: '',
+    actividad: 'DESPACHO',
+    horario: '07:00 - 23:00',
+    turno: 'DIA',
+  },
+];
+
 export function buildApTemplateWorkbook(catalogs: CatalogItem[]): ExcelJS.Workbook {
   const wb = new ExcelJS.Workbook();
   const sheet = wb.addWorksheet('Personal AP', {
@@ -336,9 +483,58 @@ export function buildApTemplateWorkbook(catalogs: CatalogItem[]): ExcelJS.Workbo
       pattern: 'solid',
       fgColor: { argb: 'FF3C5A9F' },
     };
-    cell.alignment = { vertical: 'middle', horizontal: 'left' };
+    cell.alignment = { vertical: 'middle', horizontal: 'center' };
     cell.border = thinBorder;
   });
+
+  // Pre-populate anonymized example squads and individual roles (matching Plantilla_Rol_de_turno)
+  const mergeColIndices = [5, 6, 7, 8, 9, 10];
+  let itemCounter = 0;
+  let currentRow = 2;
+
+  for (const block of AP_TEMPLATE_SAMPLE_BLOCKS) {
+    const startRow = currentRow;
+    block.cargos.forEach((cargo, idx) => {
+      itemCounter += 1;
+      const isMergedMember = Boolean(block.mergeShared) && idx > 0;
+      const added = sheet.addRow([
+        itemCounter,
+        AP_TEMPLATE_PLACEHOLDER_DNI,
+        AP_TEMPLATE_PLACEHOLDER_NOMBRE,
+        cargo,
+        isMergedMember ? '' : block.celular,
+        isMergedMember ? '' : block.unidad,
+        isMergedMember ? '' : block.actividad,
+        isMergedMember ? '' : block.horario,
+        isMergedMember ? '' : block.turno,
+        isMergedMember ? '' : (block.observacion ?? ''),
+      ]);
+
+      added.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+        cell.border = thinBorder;
+        const isCentered =
+          colNumber === 1 ||
+          colNumber === 2 ||
+          colNumber === 5 ||
+          colNumber === 6 ||
+          colNumber === 8 ||
+          colNumber === 9;
+        cell.alignment = {
+          vertical: 'middle',
+          horizontal: isCentered ? 'center' : 'left',
+        };
+      });
+
+      currentRow += 1;
+    });
+
+    const endRow = currentRow - 1;
+    if (block.mergeShared && endRow > startRow) {
+      for (const colIdx of mergeColIndices) {
+        sheet.mergeCells(startRow, colIdx, endRow, colIdx);
+      }
+    }
+  }
 
   // Format DNI and CELULAR as text
   sheet.getColumn(2).numFmt = '@';
