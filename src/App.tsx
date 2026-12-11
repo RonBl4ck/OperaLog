@@ -221,6 +221,9 @@ export default function App() {
       try {
         const allRows = await getTurn(fecha, 'ALL', 'ADMIN');
         setAdminTurnsCache((prev) => ({ ...prev, [fecha]: allRows }));
+        if (force) {
+          setAdminRangeCache({});
+        }
       } catch (err) {
         addToast({
           type: 'error',
@@ -249,6 +252,9 @@ export default function App() {
       try {
         const rangeRows = await getTurnsRange(inicio, fin, 'ALL', 'ADMIN');
         setAdminRangeCache((prev) => ({ ...prev, [rangeKey]: rangeRows }));
+        if (force) {
+          setAdminTurnsCache({});
+        }
       } catch (err) {
         addToast({
           type: 'error',

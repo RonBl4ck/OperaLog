@@ -5,7 +5,9 @@ import {
   classifyFieldRow,
   computeApDashboardStats,
   computeCapacityStats,
+  computeComplianceStats,
   computeFieldDashboardStats,
+  computeOverviewDashboardStats,
 } from './capacityStats';
 
 function makeRow(overrides: Partial<TurnRow>): TurnRow {
@@ -273,5 +275,96 @@ describe('computeFieldDashboardStats', () => {
     expect(stats.byTurno.find((t) => t.turno === 'NOCHE')).toMatchObject({ cuadrillas: 1, personas: 2 });
     expect(stats.matrixRows).toHaveLength(2);
     expect(stats.matrixTotalsByContrata).toEqual({ APPA: 2 });
+    expect(stats.byDate).toEqual([
+      { fecha: '2026-11-13', label: '13/11', cuadrillas: 2, personas: 6 },
+    ]);
+  });
+
+  it('computes AP byDate sorted chronologically across multiple dates', () => {
+    const rows: TurnRow[] = [
+      makeRow({ fecha: '2026-12-11', contratista: 'APPA', grupo: 'AP', frente: 'AP_CUADRILLAS', cuadrilla_id: 'C1', cargo: 'JEFE DE CUADRILLA' }),
+      makeRow({ fecha: '2026-12-11', contratista: 'APPA', grupo: 'AP', frente: 'AP_CUADRILLAS', cuadrilla_id: 'C1', cargo: 'OPERARIO' }),
+      makeRow({ fecha: '2026-12-10', contratista: 'APPA', grupo: 'AP', frente: 'AP_CUADRILLAS', cuadrilla_id: 'C1', cargo: 'JEFE DE CUADRILLA' }),
+    ];
+
+    const stats = computeApDashboardStats(rows);
+    expect(stats.byDate).toEqual([
+      { fecha: '2026-12-10', label: '10/12', cuadrillas: 1, personas: 1 },
+      { fecha: '2026-12-11', label: '11/12', cuadrillas: 1, personas: 2 },
+    ]);
+  });
+
+  it('computes compliance stats across BT, AP and MT including pending contractors and DNI-only AP rows', () => {
+    const groupMap = new Map<string, string>([
+      ['ALFA', 'BT'],
+      ['BETA', 'BT'],
+      ['APPA', 'AP'],
+      ['LUMINA', 'AP'],
+      ['REDES MT', 'MT'],
+    ]);
+    const rows: TurnRow[] = [
+      makeRow({ contratista: 'ALFA', grupo: 'BT', frente: 'RECLAMOS', nombres: 'Juan' }),
+      makeRow({ contratista: 'ALFA', grupo: 'BT', frente: 'COORDINADORES', nombres: 'Coord' }),
+      makeRow({ contratista: 'APPA', grupo: 'AP', frente: 'AP_CUADRILLAS', nombres: '', dni: '12345678', cargo: 'JEFE DE CUADRILLA', cuadrilla_id: 'C1' }),
+      makeRow({ contratista: 'APPA', grupo: 'AP', frente: 'AP_CUADRILLAS', nombres: 'Operario AP', dni: '87654321', cargo: 'OPERARIO', cuadrilla_id: 'C1' }),
+    ];
+
+    const compliance = computeComplianceStats(
+      rows,
+      ['ALFA', 'BETA', 'APPA', 'LUMINA', 'REDES MT'],
+      groupMap,
+    );
+
+    expect(compliance.reportedCount).toBe(2);
+    expect(compliance.totalCount).toBe(5);
+    expect(compliance.percentage).toBe(40);
+    expect(compliance.items.find((i) => i.contratista === 'ALFA')).toMatchObject({
+      grupo: 'BT',
+      reported: true,
+      rowCount: 2,
+      cuadrillasCount: 1,
+    });
+    expect(compliance.items.find((i) => i.contratista === 'APPA')).toMatchObject({
+      grupo: 'AP',
+      reported: true,
+      rowCount: 2,
+      cuadrillasCount: 1,
+    });
+    expect(compliance.items.find((i) => i.contratista === 'LUMINA')).toMatchObject({
+      grupo: 'AP',
+      reported: false,
+      rowCount: 0,
+      cuadrillasCount: 0,
+    });
+    expect(compliance.byGroup.find((g) => g.grupo === 'BT')).toMatchObject({
+      reportedCount: 1,
+      totalCount: 2,
+      percentage: 50,
+    });
+    expect(compliance.byGroup.find((g) => g.grupo === 'AP')).toMatchObject({
+      reportedCount: 1,
+      totalCount: 2,
+      percentage: 50,
+    });
+  });
+
+  it('computes overview dashboard stats aggregating BT, AP and MT together', () => {
+    const groupMap = new Map<string, string>([
+      ['ALFA', 'BT'],
+      ['APPA', 'AP'],
+    ]);
+    const rows: TurnRow[] = [
+      makeRow({ contratista: 'ALFA', grupo: 'BT', frente: 'RECLAMOS', nombres: 'Juan' }),
+      makeRow({ contratista: 'APPA', grupo: 'AP', frente: 'AP_CUADRILLAS', nombres: 'Lider', cargo: 'JEFE DE CUADRILLA', cuadrilla_id: 'C1' }),
+      makeRow({ contratista: 'APPA', grupo: 'AP', frente: 'AP_CUADRILLAS', nombres: 'Ayudante', cargo: 'OPERARIO', cuadrilla_id: 'C1' }),
+    ];
+
+    const overview = computeOverviewDashboardStats(rows, ['ALFA', 'APPA'], groupMap);
+    expect(overview.totalCuadrillas).toBe(2);
+    expect(overview.totalPersonas).toBe(3);
+    expect(overview.byGroup).toEqual([
+      { grupo: 'BT', cuadrillas: 1, personas: 1, contratasReportadas: 1, contratasTotales: 1 },
+      { grupo: 'AP', cuadrillas: 1, personas: 2, contratasReportadas: 1, contratasTotales: 1 },
+    ]);
   });
 });

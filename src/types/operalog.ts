@@ -213,6 +213,10 @@ export function isApLeaderCargo(cargo?: string): boolean {
   return normalized.includes('JEFE DE CUADRILLA') || normalized.includes('LIDER');
 }
 
+export function isOperationalTurnRow(row: TurnRow): boolean {
+  return row.nombres.trim().length > 0 || String(row.dni ?? '').trim().length > 0;
+}
+
 export function groupApRowsByCuadrilla(rows: TurnRow[]): ApRowGroup[] {
   const groups: ApRowGroup[] = [];
   const squadMap = new Map<string, TurnRow[]>();

@@ -38,7 +38,7 @@ export function parseExcelPaste(
     }
 
     if (front.hasActivityDropdown) {
-      const [nombres = '', actividad = '', celular = '', horario = ''] = cols;
+      const [nombres = '', celular = '', actividad = '', horario = ''] = cols;
       return {
         id: generateRowId(),
         fecha: meta.fecha,

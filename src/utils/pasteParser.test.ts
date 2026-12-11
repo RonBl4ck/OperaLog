@@ -47,8 +47,8 @@ describe('parseExcelPaste', () => {
     expect(rows[0].id).not.toBe(rows[1].id);
   });
 
-  it('parses DESPACHADORES paste with actividad & celular', () => {
-    const tsv = 'Carlos Ruiz\tDESPACHO BT\t912345678\t07:00-15:00';
+  it('parses DESPACHADORES paste in UI/template column order (Nombres, Celular, Actividad, Horario)', () => {
+    const tsv = 'Carlos Ruiz\t912345678\tDESPACHO BT\t07:00-15:00';
 
     const rows = parseExcelPaste(tsv, getFront('DESPACHADORES'), meta);
 
@@ -57,8 +57,8 @@ describe('parseExcelPaste', () => {
       frente: 'DESPACHADORES',
       nombres: 'Carlos Ruiz',
       usuario_ssam: '',
-      actividad: 'DESPACHO BT',
       celular: '912345678',
+      actividad: 'DESPACHO BT',
       skill: '',
       horario: '07:00-15:00',
     });

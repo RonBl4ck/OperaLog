@@ -13,10 +13,19 @@ interface ClearContentCall {
   numCols: number;
 }
 
+interface NumberFormatCall {
+  row: number;
+  col: number;
+  numRows: number;
+  numCols: number;
+  format: string;
+}
+
 class MockSheet {
   grid: unknown[][];
   clearContentsCalls = 0;
   clearContentCalls: ClearContentCall[] = [];
+  numberFormats: NumberFormatCall[] = [];
 
   constructor(initialRows: unknown[][]) {
     this.grid = initialRows.map((row) => [...row]);
@@ -77,7 +86,9 @@ class MockSheet {
         }
         this.trimTrailingEmptyRows();
       },
-      setNumberFormat: () => undefined,
+      setNumberFormat: (format: string) => {
+        this.numberFormats.push({ row, col, numRows, numCols, format });
+      },
     };
   }
 }
@@ -119,12 +130,17 @@ function getFutureDateIso(): string {
 }
 
 function createGasHarness(options?: {
+  turnHeaders?: string[];
   turnRows?: unknown[][];
   userRows?: unknown[][];
   auditRows?: unknown[][];
+  catalogRows?: unknown[][];
   tryLockResult?: boolean;
+  spreadsheetTimeZone?: string;
+  scriptTimeZone?: string;
+  formatDateImpl?: (date: Date, timeZone: string, format: string) => string;
 }) {
-  const turnosSheet = new MockSheet([TURN_HEADERS, ...(options?.turnRows ?? [])]);
+  const turnosSheet = new MockSheet([options?.turnHeaders ?? TURN_HEADERS, ...(options?.turnRows ?? [])]);
   const usuariosSheet = new MockSheet([
     USER_HEADERS,
     ...(options?.userRows ?? [
@@ -133,7 +149,10 @@ function createGasHarness(options?: {
     ]),
   ]);
   const auditoriaSheet = new MockSheet([AUDIT_HEADERS, ...(options?.auditRows ?? [])]);
-  const catalogosSheet = new MockSheet([['tipo', 'frente', 'valor', 'orden', 'activo', 'grupo']]);
+  const catalogosSheet = new MockSheet([
+    ['tipo', 'frente', 'valor', 'orden', 'activo', 'grupo'],
+    ...(options?.catalogRows ?? []),
+  ]);
 
   const sheets: Record<string, MockSheet> = {
     Turnos_Capacidad: turnosSheet,
@@ -154,6 +173,7 @@ function createGasHarness(options?: {
     SpreadsheetApp: {
       getActiveSpreadsheet: () => ({
         getSheetByName: (name: string) => sheets[name] ?? null,
+        getSpreadsheetTimeZone: () => options?.spreadsheetTimeZone ?? 'UTC',
       }),
       flush,
     },
@@ -173,10 +193,11 @@ function createGasHarness(options?: {
       }),
     },
     Utilities: {
-      formatDate: (date: Date) => formatDateIso(date),
+      formatDate: (date: Date, tz: string, fmt: string) =>
+        options?.formatDateImpl ? options.formatDateImpl(date, tz, fmt) : formatDateIso(date),
     },
     Session: {
-      getScriptTimeZone: () => 'UTC',
+      getScriptTimeZone: () => options?.scriptTimeZone ?? 'UTC',
     },
     Date,
     console,
@@ -199,6 +220,7 @@ function createGasHarness(options?: {
 
   return {
     turnosSheet,
+    catalogosSheet,
     auditoriaSheet,
     lock,
     flush,
@@ -503,5 +525,140 @@ describe('GAS Backend (backend-gas/Code.gs) concurrency & persistence', () => {
     expect(editedRow.unidad).toBe('CAI-870');
     expect(editedRow.observacion).toBe('Cambio unidad');
     expect(editedRow.admin_edited_fields).toEqual(['unidad', 'observacion']);
+  });
+
+  it('maps columns by header name in saveTurn even when sheet columns are reordered and formats fecha as text', () => {
+    const reorderedHeaders = [
+      'id', 'grupo', 'fecha', 'contratista', 'frente', 'dni', 'nombres',
+      'usuario_ssam', 'celular', 'actividad', 'skill', 'horario', 'updated_at', 'updated_by',
+    ];
+    const harness = createGasHarness({
+      turnHeaders: reorderedHeaders,
+      userRows: [
+        ['contrata.appa', '1234', 'CONTRATA', 'APPA', 'APPA Contrata', 'TRUE', 'AP', 'FALSE'],
+      ],
+    });
+    const futureDate = getFutureDateIso();
+    const res = harness.callPost({
+      action: 'saveTurn',
+      usuario: 'contrata.appa',
+      rol: 'CONTRATA',
+      contratista: 'APPA',
+      grupo: 'AP',
+      fecha: futureDate,
+      rows: [
+        {
+          id: 'row-ap-1',
+          frente: 'AP_CUADRILLAS',
+          dni: '01234567',
+          nombres: 'Juan Pérez',
+          celular: '987654321',
+          actividad: 'LÁMPARAS RECLAMOS',
+          horario: '07:00 - 17:00',
+        },
+      ],
+    });
+
+    expect(res.ok).toBe(true);
+    const fetched = harness.callGet({
+      action: 'getTurn',
+      fecha: futureDate,
+      contratista: 'APPA',
+      rol: 'CONTRATA',
+    });
+    const rows = fetched.rows as Array<Record<string, unknown>>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].dni).toBe('01234567');
+    expect(rows[0].nombres).toBe('Juan Pérez');
+    expect(rows[0].grupo).toBe('AP');
+    // fecha is column 3 (1-based) in reorderedHeaders
+    expect(harness.turnosSheet.numberFormats.some((f) => f.col === 3 && f.format === '@')).toBe(true);
+  });
+
+  it('uses spreadsheetTimeZone instead of scriptTimeZone to avoid -1 day date shift', () => {
+    const sheetDateObj = new Date('2026-12-11T05:00:00.000Z'); // midnight in America/Lima (UTC-5)
+    const harness = createGasHarness({
+      spreadsheetTimeZone: 'America/Lima',
+      scriptTimeZone: 'America/Los_Angeles', // UTC-8: 2026-12-10 21:00 -> would shift to -1 day!
+      formatDateImpl: (date: Date, tz: string) => {
+        // Format date in the given IANA timezone as yyyy-MM-dd
+        const parts = new Intl.DateTimeFormat('en-CA', {
+          timeZone: tz,
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(date);
+        return parts;
+      },
+      turnRows: [
+        ['r1', sheetDateObj, 'ACME', 'RECLAMOS', 'Juan', 'u1', '999', 'RECLAMISTA', 'TOMA', '06:00 - 22:00', '2026-12-11T10:00:00.000Z', 'contrata1', 'BT', ''],
+      ],
+    });
+
+    const fetched = harness.callGet({
+      action: 'getTurn',
+      fecha: '2026-12-11',
+      contratista: 'ACME',
+      rol: 'CONTRATA',
+    });
+    const rows = fetched.rows as Array<Record<string, unknown>>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].fecha).toBe('2026-12-11');
+  });
+
+  it('supports multi-group filtering in getTurn and getTurnsRange via matchesGroup', () => {
+    const fecha = getFutureDateIso();
+    const harness = createGasHarness({
+      turnRows: [
+        ['r-bt', fecha, 'ACME', 'RECLAMOS', 'Juan BT', 'u1', '999', 'RECLAMISTA', 'TOMA', '06:00 - 22:00', '2026-12-11T10:00:00.000Z', 'contrata1', 'BT', ''],
+        ['r-mt', fecha, 'REDES MT', 'RECLAMOS', 'Luis MT', 'u2', '888', 'RECLAMISTA', 'SUBESTACION MT', '06:00 - 22:00', '2026-12-11T10:00:00.000Z', 'contrata.mt', 'MT', ''],
+        ['r-ap', fecha, 'APPA', 'AP_CUADRILLAS', 'Ana AP', '', '777', 'LÁMPARAS RECLAMOS', '', '07:00 - 17:00', '2026-12-11T10:00:00.000Z', 'contrata.appa', 'AP', ''],
+      ],
+    });
+
+    const fetched = harness.callGet({
+      action: 'getTurn',
+      fecha,
+      contratista: 'ALL',
+      rol: 'ADMIN',
+      grupo: 'BT,MT',
+    });
+    const rows = fetched.rows as Array<Record<string, unknown>>;
+    expect(rows.map((r) => r.id)).toEqual(['r-bt', 'r-mt']);
+  });
+
+  it('saveCatalog with scoped group does not duplicate ALL items and returns full merged catalog', () => {
+    const harness = createGasHarness({
+      catalogRows: [
+        ['HORARIO', 'ALL', '06:00 - 22:00', 1, 'TRUE', 'ALL'],
+        ['SKILL', 'RECLAMOS', 'TOMA', 1, 'TRUE', 'BT'],
+        ['CARGO', 'AP_CUADRILLAS', 'OPERARIO', 1, 'TRUE', 'AP'],
+      ],
+    });
+
+    const payload = {
+      action: 'saveCatalog',
+      rol: 'ADMIN',
+      usuario: 'admin1',
+      grupo: 'BT',
+      items: [
+        { tipo: 'HORARIO', frente: 'ALL', valor: '06:00 - 22:00', orden: 1, activo: true, grupo: 'ALL' },
+        { tipo: 'SKILL', frente: 'RECLAMOS', valor: 'TOMA', orden: 1, activo: true, grupo: 'BT' },
+        { tipo: 'SKILL', frente: 'RECLAMOS', valor: 'NUEVA SKILL', orden: 2, activo: true, grupo: 'BT' },
+      ],
+    };
+
+    const res1 = harness.callPost(payload);
+    expect(res1.ok).toBe(true);
+    const res2 = harness.callPost(payload);
+    expect(res2.ok).toBe(true);
+
+    const sheetData = harness.catalogosSheet.getDataRange().getValues().slice(1);
+    const allHorarios = sheetData.filter((r) => r[0] === 'HORARIO' && r[2] === '06:00 - 22:00');
+    const apItems = sheetData.filter((r) => r[5] === 'AP');
+
+    expect(allHorarios).toHaveLength(1);
+    expect(apItems).toHaveLength(1);
+    expect((res2.items as Array<{ grupo: string }>).some((i) => i.grupo === 'AP')).toBe(true);
   });
 });

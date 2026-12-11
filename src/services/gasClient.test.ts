@@ -302,6 +302,73 @@ describe('GAS cache-busting and sessionStorage revalidation', () => {
     }[];
     expect(stored.map((item) => item.valor).sort()).toEqual(['KEEP_AP', 'NEW_BT']);
   });
+
+  it('does not duplicate ALL items in demo mode when saving scoped group catalogs twice', async () => {
+    vi.stubEnv('VITE_GAS_URL', '');
+    vi.resetModules();
+    const client = await import('./gasClient');
+
+    const first = await client.saveCatalog({
+      items: [
+        { tipo: 'HORARIO', frente: 'ALL', valor: '06:00 - 22:00', orden: 1, activo: true, grupo: 'ALL' },
+        { tipo: 'SKILL', frente: 'RECLAMOS', valor: 'TOMA', orden: 1, activo: true, grupo: 'BT' },
+      ],
+      rol: 'ADMIN',
+      usuario: 'admin.bt',
+      grupo: 'BT',
+    });
+    const second = await client.saveCatalog({
+      items: [
+        { tipo: 'HORARIO', frente: 'ALL', valor: '06:00 - 22:00', orden: 1, activo: true, grupo: 'ALL' },
+        { tipo: 'SKILL', frente: 'RECLAMOS', valor: 'TOMA', orden: 1, activo: true, grupo: 'BT' },
+      ],
+      rol: 'ADMIN',
+      usuario: 'admin.bt',
+      grupo: 'BT',
+    });
+
+    const horarios = second.items.filter((c) => c.tipo === 'HORARIO' && c.valor === '06:00 - 22:00');
+    const apItems = second.items.filter((c) => c.grupo === 'AP');
+    expect(first.ok).toBe(true);
+    expect(horarios).toHaveLength(1);
+    expect(apItems.length).toBeGreaterThan(0);
+  });
+
+  it('normalizes cloned rows in getLastTurn (GAS mode) with fresh id, target fecha, and cleared edit metadata', async () => {
+    const client = await loadLiveGasClient();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        rows: [
+          {
+            id: 'old-id-1',
+            fecha: '2026-12-10',
+            contratista: 'ALFA',
+            frente: 'RECLAMOS',
+            nombres: 'Juan',
+            usuario_ssam: 'uj',
+            celular: '999',
+            actividad: 'RECLAMISTA',
+            skill: 'TOMA',
+            horario: '06:00 - 22:00',
+            updated_at: '2026-12-10T12:00:00.000Z',
+            updated_by: 'admin.pluz',
+            admin_edited_fields: 'horario,skill',
+          },
+        ],
+      }),
+    } as Response);
+
+    const cloned = await client.getLastTurn('2026-12-11', 'ALFA');
+    expect(cloned).toHaveLength(1);
+    expect(cloned[0].id).not.toBe('old-id-1');
+    expect(cloned[0].id).toMatch(/^cloned-/);
+    expect(cloned[0].fecha).toBe('2026-12-11');
+    expect(cloned[0].updated_at).toBeUndefined();
+    expect(cloned[0].updated_by).toBeUndefined();
+    expect(cloned[0].admin_edited_fields).toEqual([]);
+  });
 });
 
 describe('computeFrontVersions', () => {

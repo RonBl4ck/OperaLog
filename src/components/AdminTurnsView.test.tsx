@@ -343,6 +343,7 @@ describe('AdminTurnsView inline cell editing and yellow highlight', () => {
     fireEvent.click(screen.getByRole('button', { name: /Guardar Unidad/i }));
     await waitFor(() => {
       expect(onUpdateCell).toHaveBeenCalledWith(apRows[0], { unidad: 'CAI-870' });
+      expect(onUpdateCell).toHaveBeenCalledWith(apRows[1], { unidad: 'CAI-870' });
     });
 
     // Mixed ALL view with both BT and AP rows must show separate schema tabs
@@ -375,5 +376,44 @@ describe('AdminTurnsView inline cell editing and yellow highlight', () => {
     fireEvent.click(apTab);
     expect(screen.getByText('CAJAYCUCHO TORRES IVAN')).toBeTruthy();
     expect(screen.queryByText('Carlos Zapata')).toBeNull();
+  });
+
+  it('counts AP rows with DNI (even if nombres is blank) in compliance pills', () => {
+    const dniOnlyRow: TurnRow = {
+      id: 'ap-dni-1',
+      fecha: '2026-12-08',
+      contratista: 'APPA',
+      grupo: 'AP',
+      frente: 'AP_CUADRILLAS',
+      dni: '12345678',
+      nombres: '',
+      cargo: 'OPERARIO',
+      usuario_ssam: '',
+      celular: '954951033',
+      unidad: 'BUB-795',
+      actividad: 'LÁMPARAS RECLAMOS',
+      skill: '',
+      horario: '07:00 - 23:00',
+      turno: 'DIA',
+      observacion: '',
+      cuadrilla_id: 'C1',
+    };
+
+    render(
+      <AdminTurnsView
+        fecha="2026-12-08"
+        onFechaChange={vi.fn()}
+        contratas={['APPA']}
+        rows={[dniOnlyRow]}
+        loading={false}
+        onRefresh={vi.fn()}
+        selectedContrata="ALL"
+        onSelectedContrataChange={vi.fn()}
+        onToast={vi.fn()}
+        activeGroup="AP"
+      />,
+    );
+
+    expect(screen.getByText('APPA: 1 reg.')).toBeTruthy();
   });
 });

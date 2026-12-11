@@ -1,8 +1,11 @@
 import {
   FRONT_CONFIGS,
+  getGroupSchema,
   groupApRowsByCuadrilla,
   inferTurnoFromHorario,
+  isOperationalTurnRow,
   type FrontType,
+  type OperalogGroup,
   type TurnRow,
 } from '../types/operalog';
 
@@ -459,6 +462,13 @@ export interface ApMatrixRowStat {
   total: number;
 }
 
+export interface ApDateStat {
+  fecha: string;
+  label: string;
+  cuadrillas: number;
+  personas: number;
+}
+
 export interface ApDashboardStats {
   totalCuadrillas: number;
   totalPersonas: number;
@@ -466,6 +476,7 @@ export interface ApDashboardStats {
   personasSoporte: number;
   byTurno: ApTurnoStat[];
   byActividad: ApActividadStat[];
+  byDate: ApDateStat[];
   contratas: string[];
   matrixRows: ApMatrixRowStat[];
   matrixTotalsByContrata: Record<string, number>;
@@ -517,6 +528,7 @@ export function computeApDashboardStats(
 
   const turnoMap = new Map<string, ApTurnoStat>();
   const actividadMap = new Map<string, ApActividadStat>();
+  const dateMap = new Map<string, ApDateStat>();
   const matrixMap = new Map<string, Map<string, number>>();
 
   const ensureTurno = (turno: string): ApTurnoStat => {
@@ -537,6 +549,20 @@ export function computeApDashboardStats(
     return entry;
   };
 
+  const ensureDate = (fecha: string): ApDateStat => {
+    let entry = dateMap.get(fecha);
+    if (!entry) {
+      entry = {
+        fecha,
+        label: formatShortDateLabel(fecha),
+        cuadrillas: 0,
+        personas: 0,
+      };
+      dateMap.set(fecha, entry);
+    }
+    return entry;
+  };
+
   for (const scopeRows of byScope.values()) {
     const groups = groupApRowsByCuadrilla(scopeRows);
     for (const group of groups) {
@@ -550,15 +576,19 @@ export function computeApDashboardStats(
 
       const tBucket = ensureTurno(turno);
       const aBucket = ensureActividad(actividad);
+      const fecha = group.leader.fecha.trim() || 'SIN FECHA';
+      const dBucket = ensureDate(fecha);
 
       tBucket.personas += count;
       aBucket.personas += count;
+      dBucket.personas += count;
 
       if (group.cuadrillaId !== null) {
         totalCuadrillas += 1;
         personasEnCuadrillas += count;
         tBucket.cuadrillas += 1;
         aBucket.cuadrillas += 1;
+        dBucket.cuadrillas += 1;
       } else {
         personasSoporte += count;
       }
@@ -577,6 +607,7 @@ export function computeApDashboardStats(
   const byActividad = Array.from(actividadMap.values()).sort(
     (a, b) => b.cuadrillas - a.cuadrillas || b.personas - a.personas || a.actividad.localeCompare(b.actividad),
   );
+  const byDate = Array.from(dateMap.values()).sort((a, b) => a.fecha.localeCompare(b.fecha));
 
   const matrixTotalsByContrata: Record<string, number> = {};
   for (const c of contratas) {
@@ -609,8 +640,169 @@ export function computeApDashboardStats(
     personasSoporte,
     byTurno,
     byActividad,
+    byDate,
     contratas,
     matrixRows,
     matrixTotalsByContrata,
+  };
+}
+
+export interface ContrataComplianceItem {
+  contratista: string;
+  grupo: OperalogGroup;
+  reported: boolean;
+  rowCount: number;
+  cuadrillasCount: number;
+}
+
+export interface GroupComplianceSummary {
+  grupo: OperalogGroup;
+  reportedCount: number;
+  totalCount: number;
+  percentage: number;
+}
+
+export interface ComplianceStats {
+  items: ContrataComplianceItem[];
+  byGroup: GroupComplianceSummary[];
+  reportedCount: number;
+  totalCount: number;
+  percentage: number;
+}
+
+export function computeComplianceStats(
+  rows: TurnRow[],
+  contratas: string[],
+  contrataGroupMap?: Map<string, OperalogGroup>,
+): ComplianceStats {
+  const contrataOrder = new Set<string>();
+  for (const c of contratas) {
+    const trimmed = c.trim();
+    if (trimmed) contrataOrder.add(trimmed);
+  }
+  const rowsByContrata = new Map<string, TurnRow[]>();
+  const inferredGroup = new Map<string, OperalogGroup>();
+
+  for (const r of rows) {
+    if (!isOperationalTurnRow(r)) continue;
+    const c = r.contratista.trim() || 'SIN CONTRATA';
+    contrataOrder.add(c);
+    const list = rowsByContrata.get(c) ?? [];
+    list.push(r);
+    rowsByContrata.set(c, list);
+    if (r.grupo && !inferredGroup.has(c)) {
+      inferredGroup.set(c, r.grupo);
+    }
+  }
+
+  const items: ContrataComplianceItem[] = [];
+  for (const c of contrataOrder) {
+    const cRows = rowsByContrata.get(c) ?? [];
+    const grupo = contrataGroupMap?.get(c) ?? inferredGroup.get(c) ?? 'BT';
+    const rowCount = cRows.length;
+    let cuadrillasCount = 0;
+
+    if (rowCount > 0) {
+      if (getGroupSchema(grupo) === 'AP') {
+        const byDate = new Map<string, TurnRow[]>();
+        for (const r of cRows) {
+          const list = byDate.get(r.fecha) ?? [];
+          list.push(r);
+          byDate.set(r.fecha, list);
+        }
+        for (const dayRows of byDate.values()) {
+          const groups = groupApRowsByCuadrilla(dayRows);
+          cuadrillasCount += groups.filter((g) => g.cuadrillaId !== null).length;
+        }
+      } else {
+        cuadrillasCount = cRows.filter((r) => classifyFieldRow(r) !== null).length;
+      }
+    }
+
+    items.push({
+      contratista: c,
+      grupo,
+      reported: rowCount > 0,
+      rowCount,
+      cuadrillasCount,
+    });
+  }
+
+  const groupMap = new Map<OperalogGroup, { reported: number; total: number }>();
+  for (const item of items) {
+    const bucket = groupMap.get(item.grupo) ?? { reported: 0, total: 0 };
+    bucket.total += 1;
+    if (item.reported) bucket.reported += 1;
+    groupMap.set(item.grupo, bucket);
+  }
+
+  const byGroup: GroupComplianceSummary[] = Array.from(groupMap.entries()).map(([grupo, g]) => ({
+    grupo,
+    reportedCount: g.reported,
+    totalCount: g.total,
+    percentage: g.total > 0 ? Math.round((g.reported / g.total) * 100) : 0,
+  }));
+
+  const reportedCount = items.filter((i) => i.reported).length;
+  const totalCount = items.length;
+  const percentage = totalCount > 0 ? Math.round((reportedCount / totalCount) * 100) : 0;
+
+  return {
+    items,
+    byGroup,
+    reportedCount,
+    totalCount,
+    percentage,
+  };
+}
+
+export interface OverviewGroupStat {
+  grupo: OperalogGroup;
+  cuadrillas: number;
+  personas: number;
+  contratasReportadas: number;
+  contratasTotales: number;
+}
+
+export interface OverviewDashboardStats {
+  byGroup: OverviewGroupStat[];
+  totalCuadrillas: number;
+  totalPersonas: number;
+}
+
+export function computeOverviewDashboardStats(
+  rows: TurnRow[],
+  contratas: string[],
+  contrataGroupMap?: Map<string, OperalogGroup>,
+): OverviewDashboardStats {
+  const compliance = computeComplianceStats(rows, contratas, contrataGroupMap);
+  const groupAcc = new Map<OperalogGroup, OverviewGroupStat>();
+
+  for (const item of compliance.items) {
+    let entry = groupAcc.get(item.grupo);
+    if (!entry) {
+      entry = {
+        grupo: item.grupo,
+        cuadrillas: 0,
+        personas: 0,
+        contratasReportadas: 0,
+        contratasTotales: 0,
+      };
+      groupAcc.set(item.grupo, entry);
+    }
+    entry.cuadrillas += item.cuadrillasCount;
+    entry.personas += item.rowCount;
+    entry.contratasTotales += 1;
+    if (item.reported) entry.contratasReportadas += 1;
+  }
+
+  const byGroup = Array.from(groupAcc.values());
+  const totalCuadrillas = byGroup.reduce((sum, g) => sum + g.cuadrillas, 0);
+  const totalPersonas = byGroup.reduce((sum, g) => sum + g.personas, 0);
+
+  return {
+    byGroup,
+    totalCuadrillas,
+    totalPersonas,
   };
 }

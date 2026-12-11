@@ -22,6 +22,7 @@ import {
   FRONT_CONFIGS,
   getActiveFrontConfigs,
   getGroupSchema,
+  isOperationalTurnRow,
   matchesGroupCatalog,
   type CatalogItem,
   type EditableTurnField,
@@ -289,7 +290,7 @@ export const AdminTurnsView: React.FC<AdminTurnsViewProps> = ({
     const counts = new Map<string, number>();
     for (const c of contratas) counts.set(c, 0);
     for (const r of rows) {
-      if (r.nombres.trim()) {
+      if (isOperationalTurnRow(r)) {
         counts.set(r.contratista, (counts.get(r.contratista) ?? 0) + 1);
       }
     }
@@ -415,7 +416,9 @@ export const AdminTurnsView: React.FC<AdminTurnsViewProps> = ({
         });
       } else {
         await downloadAdminTurnsExcel(
-          showMixedSchemaTabs ? standardFilteredRows : sortedRows,
+          showMixedSchemaTabs
+            ? sortedRows.filter((r) => getGroupSchema(resolveRowGroup(r)) !== 'AP')
+            : sortedRows,
           filename,
           frontLabelMap,
           contrataGroupMap,

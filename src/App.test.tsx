@@ -128,4 +128,51 @@ describe('App bootstrap revalidation on F5 and logout cleanup', () => {
     };
     expect(persisted.grupo).toBe('BT,BT-N');
   });
+
+  it('invalidates Admin turns cache when refreshing from Gráficos tab', async () => {
+    const storedSession = {
+      usuario: 'admin.pluz',
+      rol: 'ADMIN',
+      contratista: 'ALL',
+      nombre_mostrar: 'Administrador PLUZ',
+      grupo: 'ALL',
+      ver_historico: false,
+    };
+    sessionStorage.setItem('operalog_user_session_v1', JSON.stringify(storedSession));
+
+    vi.spyOn(gasClient, 'getCatalogs').mockResolvedValue([]);
+    vi.spyOn(gasClient, 'getContratasMeta').mockResolvedValue([
+      { nombre: 'ALFA', grupo: 'BT' },
+    ]);
+    vi.spyOn(gasClient, 'getPublicUsers').mockResolvedValue([]);
+    const getTurnSpy = vi.spyOn(gasClient, 'getTurn').mockResolvedValue([]);
+    const getTurnsRangeSpy = vi.spyOn(gasClient, 'getTurnsRange').mockResolvedValue([]);
+
+    render(<App />);
+
+    // Initial load on graficos tab
+    await waitFor(() => {
+      expect(getTurnsRangeSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Switch to Consulta de Turnos -> loads getTurn once
+    fireEvent.click(screen.getByRole('button', { name: /Consulta de Turnos/i }));
+    await waitFor(() => {
+      expect(getTurnSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Switch back to Gráficos and force refresh -> invalidates adminTurnsCache
+    fireEvent.click(screen.getByRole('button', { name: /Gráficos y Estado/i }));
+    const refreshBtn = await screen.findByRole('button', { name: /Actualizar/i }, { timeout: 5000 });
+    fireEvent.click(refreshBtn);
+    await waitFor(() => {
+      expect(getTurnsRangeSpy).toHaveBeenCalledTimes(2);
+    });
+
+    // Switch back to Consulta de Turnos -> should re-fetch getTurn because cache was invalidated
+    fireEvent.click(screen.getByRole('button', { name: /Consulta de Turnos/i }));
+    await waitFor(() => {
+      expect(getTurnSpy).toHaveBeenCalledTimes(2);
+    });
+  });
 });

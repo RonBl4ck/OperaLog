@@ -30,6 +30,14 @@ type ApEditableField =
   | 'turno'
   | 'observacion';
 
+const SHARED_AP_FIELDS = new Set<ApEditableField>([
+  'celular',
+  'unidad',
+  'actividad',
+  'horario',
+  'turno',
+]);
+
 const AP_FIELD_LABELS: Record<ApEditableField, string> = {
   dni: 'DNI',
   nombres: 'Apellidos y Nombres',
@@ -133,7 +141,20 @@ export const AdminApTurnsTable: React.FC<AdminApTurnsTableProps> = ({
 
     setSavingCell(true);
     try {
-      await onUpdateCell(row, changes);
+      const squadId = String(row.cuadrilla_id ?? '').trim();
+      const targetRows =
+        squadId && SHARED_AP_FIELDS.has(field)
+          ? rows.filter(
+              (r) =>
+                String(r.cuadrilla_id ?? '').trim() === squadId &&
+                r.contratista === row.contratista &&
+                r.fecha === row.fecha,
+            )
+          : [row];
+
+      for (const target of targetRows) {
+        await onUpdateCell(target, changes);
+      }
       setEditingCell(null);
     } finally {
       setSavingCell(false);

@@ -197,4 +197,43 @@ describe('AdminCatalogsTab', () => {
     expect(screen.getByText('JEFE DE CUADRILLA')).toBeTruthy();
     expect(screen.queryByText('TOMA BT')).toBeNull();
   });
+
+  it('preserves AP catalog items in UI when ALL admin saves BT catalogs', async () => {
+    const groupedCatalog: CatalogItem[] = [
+      { tipo: 'HORARIO', frente: 'ALL', valor: '06:00 - 22:00', orden: 1, activo: true, grupo: 'ALL' },
+      { tipo: 'SKILL', frente: 'RECLAMOS', valor: 'TOMA BT', orden: 1, activo: true, grupo: 'BT' },
+      { tipo: 'CARGO', frente: 'AP_CUADRILLAS', valor: 'JEFE DE CUADRILLA', orden: 1, activo: true, grupo: 'AP' },
+    ];
+    vi.mocked(gasClient.saveCatalog).mockResolvedValueOnce({
+      ok: true,
+      items: [
+        ...groupedCatalog,
+        { tipo: 'SKILL', frente: 'RECLAMOS', valor: 'NUEVA BT', orden: 2, activo: true, grupo: 'BT' },
+      ],
+    });
+
+    render(
+      <AdminCatalogsTab
+        catalog={groupedCatalog}
+        onCatalogSaved={vi.fn()}
+        user={{ ...ADMIN_USER, grupo: 'ALL' }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'BT' }));
+    fireEvent.click(screen.getByRole('button', { name: /Skills/i }));
+    fireEvent.change(screen.getByPlaceholderText(/ej\. MT \/ BT/i), {
+      target: { value: 'NUEVA BT' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Agregar/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Guardar en Sheets/i }));
+
+    await waitFor(() => {
+      expect(gasClient.saveCatalog).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'AP' }));
+    fireEvent.click(screen.getByRole('button', { name: /Cargos/i }));
+    expect(screen.getByText('JEFE DE CUADRILLA')).toBeTruthy();
+  });
 });

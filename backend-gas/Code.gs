@@ -61,9 +61,22 @@ function getSheet(name) {
   return sheet;
 }
 
+function getEffectiveTimeZone() {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (ss && typeof ss.getSpreadsheetTimeZone === 'function') {
+      const tz = ss.getSpreadsheetTimeZone();
+      if (tz) return tz;
+    }
+  } catch (e) {
+    // Fallback a Script TimeZone
+  }
+  return Session.getScriptTimeZone();
+}
+
 function normalizeDateValue(val) {
   if (val instanceof Date) {
-    return Utilities.formatDate(val, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+    return Utilities.formatDate(val, getEffectiveTimeZone(), 'yyyy-MM-dd');
   }
   return val !== undefined && val !== null ? String(val).trim() : '';
 }
@@ -81,7 +94,7 @@ function rawRowToTurnObject(row, headers, contrataGroupMap) {
     const val = row[i];
     if (val instanceof Date) {
       obj[h] = h === 'fecha'
-        ? Utilities.formatDate(val, Session.getScriptTimeZone(), 'yyyy-MM-dd')
+        ? Utilities.formatDate(val, getEffectiveTimeZone(), 'yyyy-MM-dd')
         : val.toISOString();
     } else {
       obj[h] = val !== undefined && val !== null ? String(val).trim() : '';
@@ -162,7 +175,7 @@ function sheetToObjects(sheetName) {
       const val = row[i];
       if (val instanceof Date) {
         obj[h] = h === 'fecha'
-          ? Utilities.formatDate(val, Session.getScriptTimeZone(), 'yyyy-MM-dd')
+          ? Utilities.formatDate(val, getEffectiveTimeZone(), 'yyyy-MM-dd')
           : val.toISOString();
       } else {
         obj[h] = val !== undefined && val !== null ? String(val).trim() : '';
@@ -297,7 +310,7 @@ function doGet(e) {
       }));
       const filtered = allRows.filter(r => {
         if (r.fecha !== fecha) return false;
-        if (targetGrupo !== 'ALL' && r.grupo !== targetGrupo) return false;
+        if (targetGrupo !== 'ALL' && !matchesGroup(r.grupo, targetGrupo)) return false;
         if (rol === 'ADMIN' && (contratista === 'ALL' || !contratista)) return true;
         return r.contratista === contratista;
       });
@@ -320,7 +333,7 @@ function doGet(e) {
         if (!r.fecha) return false;
         if (fechaInicio && r.fecha < fechaInicio) return false;
         if (fechaFin && r.fecha > fechaFin) return false;
-        if (targetGrupo !== 'ALL' && r.grupo !== targetGrupo) return false;
+        if (targetGrupo !== 'ALL' && !matchesGroup(r.grupo, targetGrupo)) return false;
         if (rol === 'ADMIN' && (contratista === 'ALL' || !contratista)) return true;
         return r.contratista === contratista;
       });
@@ -371,7 +384,7 @@ function doPost(e) {
         return jsonResponse({ ok: false, error: 'Payload inválido para saveTurn.' });
       }
       const normalizedFecha = normalizeDateValue(fecha);
-      const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+      const today = Utilities.formatDate(new Date(), getEffectiveTimeZone(), 'yyyy-MM-dd');
       if (normalizedFecha < today) {
         return jsonResponse({
           ok: false,
@@ -508,43 +521,37 @@ function doPost(e) {
 
       const newRows = rowsToWrite.map((item, idx) => {
         const rowId = item.id || `${normalizedFecha}_${contratista}_${item.frente}_${idx + 1}`;
-        const baseRow = [
-          rowId,
-          normalizedFecha,
-          contratista,
-          item.frente || '',
-          item.nombres || '',
-          item.usuario_ssam || '',
-          item.celular || '',
-          item.actividad || '',
-          item.skill || '',
-          item.horario || '',
-          nowIso,
-          usuario || '',
-        ];
-        while (baseRow.length < headers.length) {
-          baseRow.push('');
-        }
-        baseRow[grupoColIdx] = normalizeGroup(item.grupo, defaultTurnGrupo);
+        const fieldMap = {
+          id: rowId,
+          fecha: normalizedFecha,
+          contratista: contratista,
+          frente: item.frente || '',
+          nombres: item.nombres || '',
+          usuario_ssam: item.usuario_ssam || '',
+          celular: item.celular || '',
+          actividad: item.actividad || '',
+          skill: item.skill || '',
+          horario: item.horario || '',
+          updated_at: nowIso,
+          updated_by: usuario || '',
+          grupo: normalizeGroup(item.grupo, defaultTurnGrupo),
+          admin_edited_fields: existingAdminEditedById[String(rowId).trim()] || '',
+        };
         EXTRA_AP_COLUMNS.forEach(col => {
-          const colIdx = headers.indexOf(col);
-          if (colIdx !== -1) {
-            baseRow[colIdx] = item[col] !== undefined && item[col] !== null ? String(item[col]).trim() : '';
-          }
+          fieldMap[col] = item[col] !== undefined && item[col] !== null ? String(item[col]).trim() : '';
         });
-        if (adminEditedColIdx !== -1) {
-          const preserved = existingAdminEditedById[String(rowId).trim()];
-          if (preserved) {
-            baseRow[adminEditedColIdx] = preserved;
-          }
-        }
-        return baseRow;
+        return headers.map(h =>
+          Object.prototype.hasOwnProperty.call(fieldMap, h) ? fieldMap[h] : ''
+        );
       });
 
       const finalData = [headers, ...keptRows, ...newRows];
       const dniColIdx = headers.indexOf('dni');
       const celularColIdx = headers.indexOf('celular');
       if (finalData.length > 1) {
+        if (fechaColIdx !== -1) {
+          sheet.getRange(2, fechaColIdx + 1, finalData.length - 1, 1).setNumberFormat('@');
+        }
         if (celularColIdx !== -1) {
           sheet.getRange(2, celularColIdx + 1, finalData.length - 1, 1).setNumberFormat('@');
         }
@@ -620,7 +627,7 @@ function doPost(e) {
         });
       }
 
-      const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+      const today = Utilities.formatDate(new Date(), getEffectiveTimeZone(), 'yyyy-MM-dd');
       if (normalizedFecha !== today) {
         return jsonResponse({
           ok: false,
@@ -758,6 +765,8 @@ function doPost(e) {
           updatedObj[h] = rowGrupo;
         } else if (h === 'admin_edited_fields') {
           updatedObj[h] = parseAdminEditedFieldsList(existingRow[idx]);
+        } else if (existingRow[idx] instanceof Date) {
+          updatedObj[h] = existingRow[idx].toISOString();
         } else {
           updatedObj[h] = existingRow[idx] !== undefined && existingRow[idx] !== null ? String(existingRow[idx]).trim() : '';
         }
@@ -796,9 +805,15 @@ function doPost(e) {
 
       let finalItems = sanitizedItems;
       if (isScopedGroup) {
+        const incomingIncludesAll = sanitizedItems.some(c => c.grupo === 'ALL');
         const existingOtherGroups = sheetToObjects(SHEETS.CATALOGOS)
           .map(mapCatalogRow)
-          .filter(c => c.tipo && c.valor && c.grupo !== targetGrupoRaw);
+          .filter(c => {
+            if (!c.tipo || !c.valor) return false;
+            if (c.grupo === targetGrupoRaw) return false;
+            if (incomingIncludesAll && c.grupo === 'ALL') return false;
+            return true;
+          });
         finalItems = [...existingOtherGroups, ...sanitizedItems];
       }
 
@@ -835,7 +850,7 @@ function doPost(e) {
         // No bloquear el guardado si falla la hoja de auditoría
       }
 
-      return jsonResponse({ ok: true, items: sanitizedItems, savedCount: sanitizedItems.length });
+      return jsonResponse({ ok: true, items: finalItems, savedCount: sanitizedItems.length });
     }
 
     return jsonResponse({ ok: false, error: 'Acción POST no soportada: ' + action });

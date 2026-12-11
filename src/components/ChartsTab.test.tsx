@@ -153,4 +153,115 @@ describe('ChartsTab (Admin Field Dashboard)', () => {
     });
     expect(writeText.mock.calls[0][0]).toContain('Especialidad\tALFA\tBETA\tTotal');
   });
+
+  it('shows ComplianceStatusPanel, group overview, and BOTH BT/MT and AP sections in ALL view', () => {
+    const contrataGroupMap = new Map<string, string>([
+      ['ALFA', 'BT'],
+      ['APPA', 'AP'],
+      ['LUMINA', 'AP'],
+    ]);
+    const mixedRows: TurnRow[] = [
+      makeRow({ contratista: 'ALFA', grupo: 'BT', frente: 'RECLAMOS', skill: 'TOMA', fecha: '2026-11-16' }),
+      makeRow({
+        contratista: 'APPA',
+        grupo: 'AP',
+        frente: 'AP_CUADRILLAS',
+        cargo: 'JEFE DE CUADRILLA',
+        actividad: 'LÁMPARAS RECLAMOS',
+        cuadrilla_id: 'C1',
+        fecha: '2026-11-16',
+      }),
+      makeRow({
+        contratista: 'APPA',
+        grupo: 'AP',
+        frente: 'AP_CUADRILLAS',
+        cargo: 'OPERARIO',
+        actividad: 'LÁMPARAS RECLAMOS',
+        cuadrilla_id: 'C1',
+        fecha: '2026-11-16',
+      }),
+    ];
+
+    const onDrillDownContrata = vi.fn();
+    render(
+      <ChartsTab
+        rows={mixedRows}
+        user={ADMIN_USER}
+        contratas={['ALFA', 'APPA', 'LUMINA']}
+        contrataGroupMap={contrataGroupMap}
+        activeGroup="ALL"
+        fechaInicio="2026-11-16"
+        fechaFin="2026-11-16"
+        onFechaRangeChange={vi.fn()}
+        onDrillDownContrata={onDrillDownContrata}
+      />,
+    );
+
+    // Compliance panel shows reported and pending contratas
+    expect(screen.getByText('Estado de Reporte Operativo')).toBeTruthy();
+    expect(screen.getByText(/2\/3 contratas/i)).toBeTruthy();
+
+    // Overview cards and both BT/MT & AP sections are rendered in Vista Unificada
+    expect(screen.getByText('Total Operativo Global')).toBeTruthy();
+    expect(screen.getByText('Matriz Especialidad vs. Contratista')).toBeTruthy();
+    expect(screen.getByText('Total Cuadrillas AP')).toBeTruthy();
+    expect(screen.getByText('Matriz Cuadrillas AP: Actividad vs. Contratista')).toBeTruthy();
+
+    // Clicking a contractor in ComplianceStatusPanel triggers drill-down
+    const appaComplianceBtn = screen.getByRole('button', { name: /APPA \(AP\): 1 cuadr\. · 2 pers\./i });
+    fireEvent.click(appaComplianceBtn);
+    expect(onDrillDownContrata).toHaveBeenCalledWith('APPA');
+
+    // Switching to Alumbrado Público (AP) tab hides BT specialty chips and BT matrix
+    fireEvent.click(screen.getByRole('tab', { name: /Alumbrado Público \(AP\)/i }));
+    expect(screen.queryByText('Matriz Especialidad vs. Contratista')).toBeNull();
+    expect(screen.getByText('Matriz Cuadrillas AP: Actividad vs. Contratista')).toBeTruthy();
+  });
+
+  it('hides BT specialty chips and shows AP daily evolution chart when activeGroup is AP and allowDateChange is true', () => {
+    const apRows: TurnRow[] = [
+      makeRow({
+        contratista: 'APPA',
+        grupo: 'AP',
+        frente: 'AP_CUADRILLAS',
+        cargo: 'JEFE DE CUADRILLA',
+        actividad: 'POSTES',
+        cuadrilla_id: 'C1',
+        fecha: '2026-11-16',
+      }),
+    ];
+
+    const { rerender } = render(
+      <ChartsTab
+        rows={apRows}
+        user={ADMIN_USER}
+        contratas={['APPA']}
+        contrataGroupMap={new Map([['APPA', 'AP']])}
+        activeGroup="AP"
+        fechaInicio="2026-11-15"
+        fechaFin="2026-11-16"
+        onFechaRangeChange={vi.fn()}
+        allowDateChange={true}
+      />,
+    );
+
+    expect(screen.queryByText('Especialidad:')).toBeNull();
+    expect(screen.getByText('Evolución de Cuadrillas AP por Fecha')).toBeTruthy();
+
+    rerender(
+      <ChartsTab
+        rows={apRows}
+        user={ADMIN_USER}
+        contratas={['APPA']}
+        contrataGroupMap={new Map([['APPA', 'AP']])}
+        activeGroup="AP"
+        fechaInicio="2026-11-16"
+        fechaFin="2026-11-16"
+        onFechaRangeChange={vi.fn()}
+        allowDateChange={false}
+      />,
+    );
+
+    expect(screen.queryByText('Evolución de Cuadrillas AP por Fecha')).toBeNull();
+  });
 });

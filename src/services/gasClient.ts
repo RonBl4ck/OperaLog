@@ -814,11 +814,25 @@ export async function getLastTurn(fecha: string, contratista: string): Promise<T
         ...row,
         id: `cloned-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
         fecha,
+        updated_at: undefined,
+        updated_by: undefined,
+        admin_edited_fields: [],
       }));
   }
 
   const res = await gasGet<TurnRow[] | { rows?: TurnRow[] }>('getLastTurn', { fecha, contratista });
-  return Array.isArray(res) ? res : (res.rows ?? []);
+  const rawRows = Array.isArray(res) ? res : (res.rows ?? []);
+  return rawRows.map((row, idx) => {
+    const normalized = normalizeTurnRow(row);
+    return {
+      ...normalized,
+      id: `cloned-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      fecha,
+      updated_at: undefined,
+      updated_by: undefined,
+      admin_edited_fields: [],
+    };
+  });
 }
 
 export class SaveTurnConflictError extends Error {
@@ -1096,13 +1110,17 @@ export async function saveCatalog(
     const normalizedTarget = grupo ? normalizeGroup(grupo, 'ALL') : 'ALL';
     if (normalizedTarget && normalizedTarget !== 'ALL') {
       const existing = readLocalCatalogs();
-      const otherGroups = existing.filter(
-        (c) => normalizeGroup(c.grupo, c.tipo === 'HORARIO' ? 'ALL' : 'BT') !== normalizedTarget,
-      );
       const scopedItems = items.map((c) => ({
         ...c,
         grupo: normalizeGroup(c.grupo, normalizedTarget),
       }));
+      const incomingIncludesAll = scopedItems.some((c) => c.grupo === 'ALL');
+      const otherGroups = existing.filter((c) => {
+        const g = normalizeGroup(c.grupo, c.tipo === 'HORARIO' ? 'ALL' : 'BT');
+        if (g === normalizedTarget) return false;
+        if (incomingIncludesAll && g === 'ALL') return false;
+        return true;
+      });
       const merged = [...otherGroups, ...scopedItems];
       writeLocalCatalogs(merged);
       return { ok: true, items: merged };
@@ -1117,23 +1135,35 @@ export async function saveCatalog(
     usuario,
     ...(grupo ? { grupo } : {}),
   });
-  const updated = result.items ?? items;
+  let updated = result.items ?? items;
   try {
     const normalizedTarget = grupo ? normalizeGroup(grupo, 'ALL') : 'ALL';
     if (normalizedTarget && normalizedTarget !== 'ALL') {
-      const rawExisting = sessionStorage.getItem(STORAGE_KEYS.SESSION_CATALOGS);
-      if (rawExisting) {
-        const existing = JSON.parse(rawExisting) as CatalogItem[];
-        if (Array.isArray(existing)) {
-          const otherGroups = existing.filter(
-            (c) => normalizeGroup(c.grupo, c.tipo === 'HORARIO' ? 'ALL' : 'BT') !== normalizedTarget,
-          );
-          sessionStorage.setItem(
-            STORAGE_KEYS.SESSION_CATALOGS,
-            JSON.stringify([...otherGroups, ...updated]),
-          );
-        } else {
-          sessionStorage.removeItem(STORAGE_KEYS.SESSION_CATALOGS);
+      const hasOtherGroupsInResponse = updated.some((c) => {
+        const g = normalizeGroup(c.grupo, c.tipo === 'HORARIO' ? 'ALL' : 'BT');
+        return g !== normalizedTarget && g !== 'ALL';
+      });
+      if (hasOtherGroupsInResponse) {
+        sessionStorage.setItem(STORAGE_KEYS.SESSION_CATALOGS, JSON.stringify(updated));
+      } else {
+        const rawExisting = sessionStorage.getItem(STORAGE_KEYS.SESSION_CATALOGS);
+        if (rawExisting) {
+          const existing = JSON.parse(rawExisting) as CatalogItem[];
+          if (Array.isArray(existing)) {
+            const incomingIncludesAll = updated.some(
+              (c) => normalizeGroup(c.grupo, c.tipo === 'HORARIO' ? 'ALL' : normalizedTarget) === 'ALL',
+            );
+            const otherGroups = existing.filter((c) => {
+              const g = normalizeGroup(c.grupo, c.tipo === 'HORARIO' ? 'ALL' : 'BT');
+              if (g === normalizedTarget) return false;
+              if (incomingIncludesAll && g === 'ALL') return false;
+              return true;
+            });
+            updated = [...otherGroups, ...updated];
+            sessionStorage.setItem(STORAGE_KEYS.SESSION_CATALOGS, JSON.stringify(updated));
+          } else {
+            sessionStorage.removeItem(STORAGE_KEYS.SESSION_CATALOGS);
+          }
         }
       }
     } else {
