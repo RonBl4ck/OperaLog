@@ -932,3 +932,124 @@ describe('GAS Backend (backend-gas/Code.gs) concurrency & persistence', () => {
     expect(harness.triggers[0].handler).toBe('archiveOldTurns');
   });
 });
+
+describe('Supervisores PLUZ backend (Sup_Config, Sup_Perfiles, Sup_Programacion, Sup_Guardias)', () => {
+  it('auto-creates Sup_Config with default passwords, validates unlockSupAccess, and reflects live cell edits', () => {
+    const harness = createGasHarness();
+
+    const viewRes = harness.callPost({ action: 'unlockSupAccess', password: 'ver2026' });
+    expect(viewRes).toEqual({ ok: true, level: 'VIEW_MONTH' });
+
+    const plannerRes = harness.callPost({ action: 'unlockSupAccess', password: 'plan2026' });
+    expect(plannerRes).toEqual({ ok: true, level: 'PLANNER' });
+
+    const badRes = harness.callPost({ action: 'unlockSupAccess', password: 'wrong' });
+    expect(badRes.ok).toBe(false);
+
+    // Sup_Config sheet was auto-created with default rows
+    const configSheet = harness.getSheet('Sup_Config')!;
+    expect(configSheet).toBeTruthy();
+    expect(configSheet.getDataRange().getValues()).toEqual([
+      ['clave', 'valor', 'descripcion'],
+      ['SUP_VIEW_PASSWORD', 'ver2026', 'Clave nivel 1: Ver mes completo y exportar RRHH'],
+      ['SUP_PLANNER_PASSWORD', 'plan2026', 'Clave nivel 2: Planificador editable y gestion de perfiles'],
+    ]);
+
+    // Simulate user editing the password directly in Google Sheets (Sup_Config)
+    configSheet.getRange(3, 2, 1, 1).setValues([['nuevaClave2027']]);
+    expect(harness.callPost({ action: 'unlockSupAccess', password: 'plan2026' }).ok).toBe(false);
+    expect(harness.callPost({ action: 'unlockSupAccess', password: 'nuevaClave2027' })).toEqual({
+      ok: true,
+      level: 'PLANNER',
+    });
+  });
+
+  it('saves/deactivates supervisor profiles, saves range schedule + guardias, and queries by day and range', () => {
+    const harness = createGasHarness();
+
+    const denied = harness.callPost({
+      action: 'saveSupProfile',
+      supPassword: 'ver2026',
+      profile: { nombre: 'No permitido' },
+    });
+    expect(denied.ok).toBe(false);
+
+    const savedProfile = harness.callPost({
+      action: 'saveSupProfile',
+      supPassword: 'plan2026',
+      usuario: 'admin1',
+      profile: {
+        id: 'sup-1',
+        nombre: 'Anthony Arcos',
+        nombre_completo: 'ARCOS REYES ANTHONY SAUL',
+        codigo_sap: '50010078',
+        celular: '938181449',
+        grupo: 'AP',
+        roles: ['INSPECTOR', 'COORDINADOR'],
+        empresas: ['APPA', 'COBRA'],
+        orden: 1,
+        activo: true,
+      },
+    });
+    expect(savedProfile.ok).toBe(true);
+
+    const savedRange = harness.callPost({
+      action: 'saveSupRangeSchedule',
+      supPassword: 'plan2026',
+      usuario: 'admin1',
+      grupo: 'AP',
+      entriesBySupDate: {
+        'sup-1__2026-12-16': { shift: 'PE27', empresas: ['APPA'] },
+      },
+      guardiasByDate: {
+        '2026-12-16': {
+          fecha: '2026-12-16',
+          grupo: 'AP',
+          referible_ids: ['sup-1'],
+          referible_horario: '19:00 - 07:00',
+          coordinacion_ids: ['sup-1'],
+          coordinacion_horario: '07:00 - 19:00',
+        },
+      },
+    });
+    expect(savedRange.ok).toBe(true);
+
+    const dayRes = harness.callGet({
+      action: 'getSupDaySchedule',
+      fecha: '2026-12-16',
+      grupo: 'AP',
+    });
+    expect(dayRes.ok).toBe(true);
+    expect((dayRes.profiles as Array<Record<string, unknown>>)).toHaveLength(1);
+    expect((dayRes.entriesBySupDate as Record<string, Record<string, unknown>>)['sup-1__2026-12-16']).toEqual({
+      shift: 'PE27',
+      empresas: ['APPA'],
+    });
+    expect((dayRes.guardia as Record<string, unknown>).referible_ids).toEqual(['sup-1']);
+
+    const rangeRes = harness.callGet({
+      action: 'getSupRangeSchedule',
+      rol: 'ADMIN',
+      supPassword: 'ver2026',
+      fechaInicio: '2026-12-14',
+      fechaFin: '2026-12-20',
+      grupo: 'AP',
+    });
+    expect(rangeRes.ok).toBe(true);
+    expect(rangeRes.level).toBe('VIEW_MONTH');
+
+    const deactRes = harness.callPost({
+      action: 'deactivateSupProfile',
+      supPassword: 'plan2026',
+      usuario: 'admin1',
+      id: 'sup-1',
+    });
+    expect(deactRes.ok).toBe(true);
+    const afterDeact = harness.callGet({
+      action: 'getSupDaySchedule',
+      fecha: '2026-12-16',
+      grupo: 'AP',
+    });
+    expect((afterDeact.profiles as Array<Record<string, unknown>>)[0].activo).toBe(false);
+  });
+});

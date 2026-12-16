@@ -5,6 +5,7 @@ import { TopNav, type AppTab } from './components/TopNav';
 import { OperationsTab, clearOperationsCache } from './components/OperationsTab';
 import { AdminTurnsView } from './components/AdminTurnsView';
 import { AdminCatalogsTab } from './components/AdminCatalogsTab';
+import { SupervisorQuickStrip } from './components/supervisors/SupervisorQuickStrip';
 import { ToastContainer } from './components/ui/ToastContainer';
 import {
   clearSessionDataCache,
@@ -32,6 +33,7 @@ import {
 } from './types/operalog';
 
 const ChartsTab = lazy(() => import('./components/ChartsTab'));
+const SupervisorsTab = lazy(() => import('./components/supervisors/SupervisorsTab'));
 
 const SESSION_KEY = 'operalog_user_session_v1';
 export const MASTER_HISTORY_PASSWORD =
@@ -479,6 +481,16 @@ export default function App() {
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+        {activeTab !== 'supervisores' && (
+          <SupervisorQuickStrip
+            user={user}
+            activeGroup={adminGroupFilter}
+            onOpenSupervisorsTab={
+              user.rol === 'ADMIN' ? () => setActiveTab('supervisores') : undefined
+            }
+          />
+        )}
+
         {activeTab === 'registro' &&
           (user.rol === 'ADMIN' ? (
             <AdminTurnsView
@@ -550,6 +562,26 @@ export default function App() {
                 setAdminSelectedContrata(contratista);
                 setActiveTab('registro');
               }}
+            />
+          </Suspense>
+        )}
+
+        {activeTab === 'supervisores' && user.rol === 'ADMIN' && (
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center py-20 gap-3 text-sm" style={{ color: 'var(--pluz-muted)' }}>
+                <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--pluz-primary)' }} />
+                <span>Cargando programación de supervisores...</span>
+              </div>
+            }
+          >
+            <SupervisorsTab
+              user={user}
+              isHistoryUnlocked={isHistoryUnlocked}
+              activeGroup={adminGroupFilter}
+              availableGroups={availableGroups}
+              contratas={scopedContratas}
+              onToast={addToast}
             />
           </Suspense>
         )}

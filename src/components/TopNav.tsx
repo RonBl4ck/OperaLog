@@ -8,6 +8,7 @@ import {
   FlaskConical,
   Lock,
   Unlock,
+  ShieldCheck,
 } from 'lucide-react';
 import { isDemoMode } from '../services/gasClient';
 import {
@@ -18,7 +19,7 @@ import {
   type UserSession,
 } from '../types/operalog';
 
-export type AppTab = 'registro' | 'graficos' | 'catalogos';
+export type AppTab = 'registro' | 'graficos' | 'supervisores' | 'catalogos';
 
 export interface TopNavProps {
   user: UserSession;
@@ -43,6 +44,7 @@ interface TabDef {
 const TABS: TabDef[] = [
   { id: 'registro', label: 'Registro Operativo', icon: ClipboardList },
   { id: 'graficos', label: 'Gráficos y Estado', icon: BarChart3 },
+  { id: 'supervisores', label: 'Supervisores PLUZ', icon: ShieldCheck, adminOnly: true },
   { id: 'catalogos', label: 'Catálogos (Admin)', icon: Settings2, adminOnly: true },
 ];
 
@@ -83,6 +85,7 @@ export function TopNav({
     ? [
         { id: 'graficos', label: 'Gráficos y Estado', icon: BarChart3 },
         { id: 'registro', label: 'Consulta de Turnos', icon: ClipboardList },
+        { id: 'supervisores', label: 'Supervisores PLUZ', icon: ShieldCheck },
         ...(isHistoryUnlocked
           ? [{ id: 'catalogos' as const, label: 'Catálogos (Admin)', icon: Settings2, adminOnly: true }]
           : []),

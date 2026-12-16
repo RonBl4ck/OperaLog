@@ -1,0 +1,157 @@
+import { describe, expect, it } from 'vitest';
+import {
+  applyBlockShiftClick,
+  buildCustomWeekSegments,
+  buildFourWeekRange,
+  formatDayGuardiaForWhatsApp,
+  getBlockCellState,
+  shiftFourWeekAnchor,
+  validateSupervisorSchedule,
+} from './supervisorSchedule';
+import { createEmptyDayGuardia, type SupervisorProfile } from '../types/supervisors';
+
+describe('supervisorSchedule date segmentation', () => {
+  it('builds a 28-day Monday-to-Sunday 4-week block segmented into 4 weeks of 7 days', () => {
+    const res = buildFourWeekRange('2026-11-05'); // Thursday
+    expect(res.days).toHaveLength(28);
+    expect(res.days[0].iso).toBe('2026-11-02'); // Monday
+    expect(res.days[0].dow).toBe('LU');
+    expect(res.days[27].iso).toBe('2026-11-29'); // Sunday
+    expect(res.weeks).toHaveLength(4);
+    expect(res.weeks.every((w) => w.days.length === 7)).toBe(true);
+  });
+
+  it('shifts four-week anchor forward and backward by 28 days', () => {
+    expect(shiftFourWeekAnchor('2026-11-02', 1)).toBe('2026-11-30');
+    expect(shiftFourWeekAnchor('2026-11-30', -1)).toBe('2026-11-02');
+  });
+
+  it('segments an arbitrary custom date range by Monday-to-Sunday calendar weeks', () => {
+    const res = buildCustomWeekSegments('2026-10-29', '2026-11-04'); // Thu -> Wed (2 weeks)
+    expect(res.days).toHaveLength(7);
+    expect(res.weeks).toHaveLength(2);
+    expect(res.weeks[0].days.map((d) => d.iso)).toEqual([
+      '2026-10-29',
+      '2026-10-30',
+      '2026-10-31',
+      '2026-11-01',
+    ]);
+    expect(res.weeks[1].days.map((d) => d.iso)).toEqual([
+      '2026-11-02',
+      '2026-11-03',
+      '2026-11-04',
+    ]);
+  });
+});
+
+describe('supervisorSchedule morning/afternoon mutual exclusion', () => {
+  it('blocks morning cell when supervisor is already assigned to afternoon (PE28)', () => {
+    const morningView = getBlockCellState('PE28', 'MORNING');
+    expect(morningView.blocked).toBe(true);
+    expect(morningView.mark).toBe('');
+
+    const clickRes = applyBlockShiftClick('PE28', 'MORNING', 'WORK');
+    expect(clickRes.next).toBe('PE28');
+    expect(clickRes.rejectedReason).toBeTruthy();
+  });
+
+  it('blocks afternoon cell when supervisor is already assigned to morning (PE27)', () => {
+    const afternoonView = getBlockCellState('PE27', 'AFTERNOON');
+    expect(afternoonView.blocked).toBe(true);
+    expect(afternoonView.mark).toBe('');
+
+    const clickRes = applyBlockShiftClick('PE27', 'AFTERNOON', 'WORK');
+    expect(clickRes.next).toBe('PE27');
+    expect(clickRes.rejectedReason).toBeTruthy();
+  });
+
+  it('allows setting PE27 on morning, PE28 on afternoon, and reflects FDSO/VAC on both blocks', () => {
+    expect(applyBlockShiftClick('', 'MORNING', 'WORK').next).toBe('PE27');
+    expect(applyBlockShiftClick('', 'AFTERNOON', 'WORK').next).toBe('PE28');
+    expect(applyBlockShiftClick('PE27', 'MORNING', '').next).toBe('');
+    expect(getBlockCellState('FDSO', 'MORNING').mark).toBe('F');
+    expect(getBlockCellState('FDSO', 'AFTERNOON').mark).toBe('F');
+    expect(getBlockCellState('VAC', 'MORNING').mark).toBe('V');
+    expect(getBlockCellState('VAC', 'AFTERNOON').mark).toBe('V');
+  });
+});
+
+describe('validateSupervisorSchedule', () => {
+  it('detects quick turnaround PE28 -> PE27 and uncovered slots', () => {
+    const profiles: SupervisorProfile[] = [
+      {
+        id: 's1',
+        nombre: 'Anthony Arcos',
+        nombre_completo: 'ARCOS REYES ANTHONY',
+        codigo_sap: '50010078',
+        celular: '938181449',
+        grupo: 'BT',
+        roles: ['INSPECTOR'],
+        empresas: ['ALFACO', 'COBRA'],
+        orden: 1,
+        activo: true,
+      },
+    ];
+    const { days } = buildCustomWeekSegments('2026-11-02', '2026-11-03');
+    const result = validateSupervisorSchedule(
+      profiles,
+      {
+        's1__2026-11-02': { shift: 'PE28' },
+        's1__2026-11-03': { shift: 'PE27' },
+      },
+      days,
+    );
+    expect(result.cellWarnings.has('s1__2026-11-03')).toBe(true);
+    expect(result.alerts.some((a) => a.title.includes('Descanso corto'))).toBe(true);
+    expect(result.coverageMorning['2026-11-02']).toBe(0);
+    expect(result.coverageAfternoon['2026-11-02']).toBe(1);
+  });
+});
+
+describe('formatDayGuardiaForWhatsApp', () => {
+  it('builds a clean WhatsApp summary with referible, coordinacion and shifts', () => {
+    const guardia = {
+      ...createEmptyDayGuardia('2026-10-30', 'BT'),
+      referible_ids: ['p-jose'],
+      coordinacion_ids: ['p-jose', 'p-marco'],
+    };
+    const profilesById: Record<string, SupervisorProfile> = {
+      'p-jose': {
+        id: 'p-jose',
+        nombre: 'Jose Rodriguez',
+        nombre_completo: 'RODRIGUEZ JOSE',
+        codigo_sap: '',
+        celular: '949026969',
+        grupo: 'BT',
+        roles: ['REFERIBLE', 'COORDINADOR'],
+        empresas: [],
+        orden: 1,
+        activo: true,
+      },
+      'p-marco': {
+        id: 'p-marco',
+        nombre: 'Marco Huaraquispe',
+        nombre_completo: 'HUARAQUISPE MARCO',
+        codigo_sap: '',
+        celular: '985639528',
+        grupo: 'BT',
+        roles: ['COORDINADOR'],
+        empresas: [],
+        orden: 2,
+        activo: true,
+      },
+    };
+    const text = formatDayGuardiaForWhatsApp(
+      '2026-10-30',
+      'EMERGENCIA DE BAJA TENSIÓN',
+      guardia,
+      [{ name: 'Anthony Arcos', companies: ['ALFACO', 'COBRA'], phone: '938181449' }],
+      [],
+      profilesById,
+    );
+    expect(text).toContain('EMERGENCIA DE BAJA TENSIÓN');
+    expect(text).toContain('Jose Rodriguez');
+    expect(text).toContain('Anthony Arcos');
+    expect(text).toContain('ALFACO / COBRA');
+  });
+});

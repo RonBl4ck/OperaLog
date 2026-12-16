@@ -168,5 +168,23 @@ describe('TopNav group badge and admin group switcher', () => {
 
     expect(screen.getByText('CONTRATA · AP')).toBeTruthy();
     expect(screen.queryByRole('group', { name: 'Filtro de grupo' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Supervisores PLUZ/i })).toBeNull();
+  });
+
+  it('shows Supervisores PLUZ tab for ADMIN and emits onTabChange', () => {
+    const onTabChange = vi.fn();
+    render(
+      <TopNav
+        user={ADMIN_USER}
+        activeTab="graficos"
+        onTabChange={onTabChange}
+        onLogout={vi.fn()}
+      />,
+    );
+
+    const supTab = screen.getByRole('button', { name: /Supervisores PLUZ/i });
+    expect(supTab).toBeTruthy();
+    fireEvent.click(supTab);
+    expect(onTabChange).toHaveBeenCalledWith('supervisores');
   });
 });

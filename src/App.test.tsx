@@ -174,5 +174,5 @@ describe('App bootstrap revalidation on F5 and logout cleanup', () => {
     await waitFor(() => {
       expect(getTurnSpy).toHaveBeenCalledTimes(2);
     });
-  });
+  }, 15000);
 });

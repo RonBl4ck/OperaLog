@@ -10,7 +10,51 @@ const SHEETS = {
   CATALOGOS: 'Catalogos',
   USUARIOS: 'Usuarios_Contratas',
   AUDITORIA: 'Auditoria_Cambios',
+  SUP_PERFILES: 'Sup_Perfiles',
+  SUP_PROGRAMACION: 'Sup_Programacion',
+  SUP_GUARDIAS: 'Sup_Guardias',
+  SUP_CONFIG: 'Sup_Config',
 };
+
+const SUP_PERFILES_HEADERS = [
+  'id',
+  'nombre',
+  'nombre_completo',
+  'codigo_sap',
+  'celular',
+  'grupo',
+  'roles',
+  'empresas',
+  'orden',
+  'activo',
+  'updated_at',
+];
+
+const SUP_PROGRAMACION_HEADERS = [
+  'mes',
+  'grupo',
+  'supervisor_id',
+  'turnos_json',
+  'updated_at',
+  'updated_by',
+];
+
+const SUP_GUARDIAS_HEADERS = [
+  'fecha',
+  'grupo',
+  'referible_ids',
+  'referible_horario',
+  'coordinacion_ids',
+  'coordinacion_horario',
+  'updated_at',
+  'updated_by',
+];
+
+const SUP_CONFIG_HEADERS = ['clave', 'valor', 'descripcion'];
+const SUP_CONFIG_DEFAULT_ROWS = [
+  ['SUP_VIEW_PASSWORD', 'ver2026', 'Clave nivel 1: Ver mes completo y exportar RRHH'],
+  ['SUP_PLANNER_PASSWORD', 'plan2026', 'Clave nivel 2: Planificador editable y gestion de perfiles'],
+];
 
 const ARCHIVE_RETENTION_DAYS = 7;
 const ARCHIVE_CHUNK_SIZE = 45000;
@@ -74,6 +118,198 @@ function getSheet(name) {
   const sheet = ss.getSheetByName(name);
   if (!sheet) throw new Error('Hoja no encontrada: ' + name);
   return sheet;
+}
+
+function getOrCreateSheet(name, headers) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    sheet = ss.insertSheet(name);
+    if (headers && headers.length > 0) {
+      const range = sheet.getRange(1, 1, 1, headers.length);
+      range.setValues([headers]);
+      if (typeof range.setFontWeight === 'function') {
+        range.setFontWeight('bold');
+      }
+    }
+  } else {
+    const isEmpty = typeof sheet.getLastRow === 'function'
+      ? sheet.getLastRow() === 0
+      : sheet.getDataRange().getValues().length === 0;
+    if (isEmpty && headers && headers.length > 0) {
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    }
+  }
+  return sheet;
+}
+
+function getOrCreateSupConfigSheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(SHEETS.SUP_CONFIG);
+  if (!sheet) {
+    sheet = ss.insertSheet(SHEETS.SUP_CONFIG);
+    const initialRows = [SUP_CONFIG_HEADERS].concat(SUP_CONFIG_DEFAULT_ROWS);
+    sheet.getRange(1, 1, initialRows.length, SUP_CONFIG_HEADERS.length).setValues(initialRows);
+  } else {
+    const existing = sheet.getDataRange().getValues();
+    if (existing.length === 0) {
+      const initialRows = [SUP_CONFIG_HEADERS].concat(SUP_CONFIG_DEFAULT_ROWS);
+      sheet.getRange(1, 1, initialRows.length, SUP_CONFIG_HEADERS.length).setValues(initialRows);
+    }
+  }
+  return sheet;
+}
+
+function getSupConfigPasswords() {
+  getOrCreateSupConfigSheet();
+  const rows = sheetToObjects(SHEETS.SUP_CONFIG);
+  const configMap = {};
+  rows.forEach(r => {
+    const key = String(r.clave || '').trim().toUpperCase();
+    const val = String(r.valor || '').trim();
+    if (key) configMap[key] = val;
+  });
+
+  let props = null;
+  if (typeof PropertiesService !== 'undefined' && PropertiesService && typeof PropertiesService.getScriptProperties === 'function') {
+    props = PropertiesService.getScriptProperties();
+  }
+
+  const plannerPwd =
+    configMap.SUP_PLANNER_PASSWORD ||
+    (props ? String(props.getProperty('SUP_PLANNER_PASSWORD') || '').trim() : '');
+  const viewPwd =
+    configMap.SUP_VIEW_PASSWORD ||
+    (props ? String(props.getProperty('SUP_VIEW_PASSWORD') || '').trim() : '');
+
+  return {
+    plannerPassword: plannerPwd,
+    viewPassword: viewPwd,
+  };
+}
+
+function resolveSupAccessLevel(password) {
+  const clean = String(password || '').trim();
+  if (!clean) return null;
+  const passwords = getSupConfigPasswords();
+  if (passwords.plannerPassword && clean === passwords.plannerPassword) return 'PLANNER';
+  if (passwords.viewPassword && clean === passwords.viewPassword) return 'VIEW_MONTH';
+  return null;
+}
+
+function parseCsvList(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map(v => String(v || '').trim()).filter(Boolean);
+  }
+  return String(raw || '')
+    .split(/[,;|]+/)
+    .map(v => v.trim())
+    .filter(Boolean);
+}
+
+function mapSupProfileRow(row) {
+  const roles = parseCsvList(row.roles).map(r => r.toUpperCase());
+  return {
+    id: String(row.id || '').trim(),
+    nombre: String(row.nombre || '').trim(),
+    nombre_completo: String(row.nombre_completo || row.nombre || '').trim(),
+    codigo_sap: String(row.codigo_sap || '').trim(),
+    celular: String(row.celular || '').trim(),
+    grupo: normalizeGroup(row.grupo, 'BT'),
+    roles: roles.length > 0 ? roles : ['INSPECTOR'],
+    empresas: parseCsvList(row.empresas),
+    orden: Number(row.orden) || 1,
+    activo: String(row.activo || 'TRUE').trim().toUpperCase() === 'TRUE',
+    updated_at: String(row.updated_at || '').trim(),
+  };
+}
+
+function listMonthKeysBetween(startIso, endIso) {
+  const months = [];
+  if (!startIso || !endIso) return months;
+  const sParts = startIso.split('-').map(Number);
+  const eParts = endIso.split('-').map(Number);
+  let y = sParts[0];
+  let m = sParts[1];
+  const endY = eParts[0];
+  const endM = eParts[1];
+  let guard = 0;
+  while ((y < endY || (y === endY && m <= endM)) && guard < 24) {
+    months.push(y + '-' + (m < 10 ? '0' + m : String(m)));
+    m++;
+    if (m > 12) {
+      m = 1;
+      y++;
+    }
+    guard++;
+  }
+  return months;
+}
+
+function loadSupScheduleForRange(fechaInicio, fechaFin, targetGrupo) {
+  getOrCreateSheet(SHEETS.SUP_PERFILES, SUP_PERFILES_HEADERS);
+  getOrCreateSheet(SHEETS.SUP_PROGRAMACION, SUP_PROGRAMACION_HEADERS);
+  getOrCreateSheet(SHEETS.SUP_GUARDIAS, SUP_GUARDIAS_HEADERS);
+
+  const allProfiles = sheetToObjects(SHEETS.SUP_PERFILES)
+    .map(mapSupProfileRow)
+    .filter(p => p.id && matchesGroup(p.grupo, targetGrupo))
+    .sort((a, b) => a.orden - b.orden || a.nombre.localeCompare(b.nombre));
+
+  const monthKeys = listMonthKeysBetween(fechaInicio, fechaFin);
+  const progRows = sheetToObjects(SHEETS.SUP_PROGRAMACION).filter(r => {
+    const rowMes = String(r.mes || '').trim();
+    const rowGrupo = normalizeGroup(r.grupo, 'BT');
+    return monthKeys.indexOf(rowMes) !== -1 && matchesGroup(rowGrupo, targetGrupo);
+  });
+
+  const entriesBySupDate = {};
+  progRows.forEach(r => {
+    const supId = String(r.supervisor_id || '').trim();
+    if (!supId) return;
+    let parsed = {};
+    try {
+      parsed = JSON.parse(r.turnos_json || '{}') || {};
+    } catch (_) {
+      parsed = {};
+    }
+    Object.keys(parsed).forEach(dateIso => {
+      if (dateIso < fechaInicio || dateIso > fechaFin) return;
+      const val = parsed[dateIso];
+      if (typeof val === 'string') {
+        entriesBySupDate[supId + '__' + dateIso] = { shift: val };
+      } else if (val && typeof val === 'object') {
+        entriesBySupDate[supId + '__' + dateIso] = {
+          shift: String(val.shift || '').trim(),
+          ...(Array.isArray(val.empresas) ? { empresas: val.empresas } : {}),
+        };
+      }
+    });
+  });
+
+  const guardiasByDate = {};
+  sheetToObjects(SHEETS.SUP_GUARDIAS).forEach(r => {
+    const f = normalizeDateValue(r.fecha);
+    const g = normalizeGroup(r.grupo, 'BT');
+    if (!f || f < fechaInicio || f > fechaFin) return;
+    if (!matchesGroup(g, targetGrupo)) return;
+    guardiasByDate[f] = {
+      fecha: f,
+      grupo: g,
+      referible_ids: parseCsvList(r.referible_ids),
+      referible_horario: String(r.referible_horario || '19:00 - 07:00').trim(),
+      coordinacion_ids: parseCsvList(r.coordinacion_ids),
+      coordinacion_horario: String(r.coordinacion_horario || '07:00 - 19:00').trim(),
+      updated_at: String(r.updated_at || '').trim(),
+      updated_by: String(r.updated_by || '').trim(),
+    };
+  });
+
+  return {
+    profiles: allProfiles,
+    entriesBySupDate: entriesBySupDate,
+    guardiasByDate: guardiasByDate,
+  };
 }
 
 function getOptionalSheet(name) {
@@ -586,6 +822,51 @@ function doGet(e) {
       return jsonResponse({ ok: true, rows: archivedRows, sourceDate: lastArchivedDate });
     }
 
+    if (action === 'getSupDaySchedule') {
+      const fecha = normalizeDateValue(e.parameter.fecha || '');
+      if (!fecha) {
+        return jsonResponse({ ok: false, error: 'Fecha requerida para getSupDaySchedule.' });
+      }
+      const targetGrupo = e.parameter.grupo ? normalizeGroup(e.parameter.grupo, 'BT') : 'BT';
+      const loaded = loadSupScheduleForRange(fecha, fecha, targetGrupo);
+      const guardia = loaded.guardiasByDate[fecha] || {
+        fecha: fecha,
+        grupo: targetGrupo,
+        referible_ids: [],
+        referible_horario: '19:00 - 07:00',
+        coordinacion_ids: [],
+        coordinacion_horario: '07:00 - 19:00',
+      };
+      return jsonResponse({
+        ok: true,
+        profiles: loaded.profiles,
+        entriesBySupDate: loaded.entriesBySupDate,
+        guardia: guardia,
+      });
+    }
+
+    if (action === 'getSupRangeSchedule') {
+      const rol = String(e.parameter.rol || '').trim().toUpperCase();
+      const level = resolveSupAccessLevel(e.parameter.supPassword || '');
+      if (rol !== 'ADMIN' && !level) {
+        return jsonResponse({ ok: false, error: 'Solo perfil ADMIN puede consultar rangos de programación.' });
+      }
+      const fechaInicio = normalizeDateValue(e.parameter.fechaInicio || '');
+      const fechaFin = normalizeDateValue(e.parameter.fechaFin || '');
+      if (!fechaInicio || !fechaFin) {
+        return jsonResponse({ ok: false, error: 'fechaInicio y fechaFin son requeridos.' });
+      }
+      const targetGrupo = e.parameter.grupo ? normalizeGroup(e.parameter.grupo, 'BT') : 'BT';
+      const loaded = loadSupScheduleForRange(fechaInicio, fechaFin, targetGrupo);
+      return jsonResponse({
+        ok: true,
+        level: level || 'VIEW_MONTH',
+        profiles: loaded.profiles,
+        entriesBySupDate: loaded.entriesBySupDate,
+        guardiasByDate: loaded.guardiasByDate,
+      });
+    }
+
     return jsonResponse({ ok: false, error: 'Acción GET no soportada: ' + action });
   } catch (err) {
     return jsonResponse({ ok: false, error: err.message });
@@ -1082,6 +1363,265 @@ function doPost(e) {
       }
 
       return jsonResponse({ ok: true, items: finalItems, savedCount: sanitizedItems.length });
+    }
+
+    if (action === 'unlockSupAccess') {
+      const level = resolveSupAccessLevel(body.password || '');
+      if (!level) {
+        return jsonResponse({ ok: false, error: 'Contraseña incorrecta.' });
+      }
+      return jsonResponse({ ok: true, level: level });
+    }
+
+    if (action === 'saveSupProfile') {
+      if (resolveSupAccessLevel(body.supPassword || '') !== 'PLANNER') {
+        return jsonResponse({ ok: false, error: 'Se requiere clave de Planificador para editar perfiles.' });
+      }
+      const p = body.profile || {};
+      const nombre = String(p.nombre || '').trim();
+      if (!nombre) {
+        return jsonResponse({ ok: false, error: 'El nombre del perfil es obligatorio.' });
+      }
+      const id = String(p.id || ('sup-' + new Date().getTime())).trim();
+      const nowIso = new Date().toISOString();
+      const normalized = {
+        id: id,
+        nombre: nombre,
+        nombre_completo: String(p.nombre_completo || nombre).trim(),
+        codigo_sap: String(p.codigo_sap || '').trim(),
+        celular: String(p.celular || '').trim(),
+        grupo: normalizeGroup(p.grupo, 'BT'),
+        roles: parseCsvList(p.roles).map(r => r.toUpperCase()),
+        empresas: parseCsvList(p.empresas),
+        orden: Number(p.orden) || 1,
+        activo: p.activo !== false,
+        updated_at: nowIso,
+      };
+      if (normalized.roles.length === 0) normalized.roles = ['INSPECTOR'];
+
+      const sheet = getOrCreateSheet(SHEETS.SUP_PERFILES, SUP_PERFILES_HEADERS);
+      const data = sheet.getDataRange().getValues();
+      const rowValues = [
+        normalized.id,
+        normalized.nombre,
+        normalized.nombre_completo,
+        normalized.codigo_sap,
+        normalized.celular,
+        normalized.grupo,
+        normalized.roles.join(','),
+        normalized.empresas.join(','),
+        normalized.orden,
+        normalized.activo ? 'TRUE' : 'FALSE',
+        normalized.updated_at,
+      ];
+
+      let targetRow = -1;
+      for (let i = 1; i < data.length; i++) {
+        if (String(data[i][0] || '').trim() === id) {
+          targetRow = i + 1;
+          break;
+        }
+      }
+      if (targetRow !== -1) {
+        sheet.getRange(targetRow, 4, 1, 2).setNumberFormat('@');
+        sheet.getRange(targetRow, 1, 1, SUP_PERFILES_HEADERS.length).setValues([rowValues]);
+      } else {
+        const nextRow = (typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : data.length) + 1;
+        sheet.getRange(nextRow, 4, 1, 2).setNumberFormat('@');
+        sheet.getRange(nextRow, 1, 1, SUP_PERFILES_HEADERS.length).setValues([rowValues]);
+      }
+
+      try {
+        getSheet(SHEETS.AUDITORIA).appendRow([
+          nowIso,
+          body.usuario || 'ADMIN',
+          'PLUZ',
+          '',
+          'SAVE_SUP_PROFILE',
+          normalized.id + ' (' + normalized.nombre + ')',
+        ]);
+      } catch (_) {}
+
+      return jsonResponse({ ok: true, profile: normalized });
+    }
+
+    if (action === 'deactivateSupProfile') {
+      if (resolveSupAccessLevel(body.supPassword || '') !== 'PLANNER') {
+        return jsonResponse({ ok: false, error: 'Se requiere clave de Planificador para quitar perfiles.' });
+      }
+      const id = String(body.id || '').trim();
+      if (!id) {
+        return jsonResponse({ ok: false, error: 'ID de perfil requerido.' });
+      }
+      const sheet = getOrCreateSheet(SHEETS.SUP_PERFILES, SUP_PERFILES_HEADERS);
+      const data = sheet.getDataRange().getValues();
+      const nowIso = new Date().toISOString();
+      let found = false;
+      for (let i = 1; i < data.length; i++) {
+        if (String(data[i][0] || '').trim() === id) {
+          sheet.getRange(i + 1, 10, 1, 2).setValues([['FALSE', nowIso]]);
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        return jsonResponse({ ok: false, error: 'Perfil no encontrado.' });
+      }
+      try {
+        getSheet(SHEETS.AUDITORIA).appendRow([
+          nowIso,
+          body.usuario || 'ADMIN',
+          'PLUZ',
+          '',
+          'DEACTIVATE_SUP_PROFILE',
+          id,
+        ]);
+      } catch (_) {}
+      return jsonResponse({ ok: true });
+    }
+
+    if (action === 'saveSupRangeSchedule') {
+      if (resolveSupAccessLevel(body.supPassword || '') !== 'PLANNER') {
+        return jsonResponse({ ok: false, error: 'Se requiere clave de Planificador para guardar la programación.' });
+      }
+      const grupo = normalizeGroup(body.grupo, 'BT');
+      const entriesBySupDate = body.entriesBySupDate && typeof body.entriesBySupDate === 'object' ? body.entriesBySupDate : {};
+      const guardiasByDate = body.guardiasByDate && typeof body.guardiasByDate === 'object' ? body.guardiasByDate : {};
+      const usuario = String(body.usuario || 'ADMIN').trim();
+      const nowIso = new Date().toISOString();
+
+      // 1. Merge Sup_Programacion by (mes, grupo, supervisor_id)
+      const progSheet = getOrCreateSheet(SHEETS.SUP_PROGRAMACION, SUP_PROGRAMACION_HEADERS);
+      const progData = progSheet.getDataRange().getValues();
+      const progMap = {};
+      for (let i = 1; i < progData.length; i++) {
+        const rMes = String(progData[i][0] || '').trim();
+        const rGrupo = normalizeGroup(progData[i][1], 'BT');
+        const rSup = String(progData[i][2] || '').trim();
+        if (!rMes || !rSup) continue;
+        let parsed = {};
+        try {
+          parsed = JSON.parse(progData[i][3] || '{}') || {};
+        } catch (_) {
+          parsed = {};
+        }
+        progMap[rMes + '|' + rGrupo + '|' + rSup] = {
+          mes: rMes,
+          grupo: rGrupo,
+          supervisor_id: rSup,
+          turnos: parsed,
+          updated_at: String(progData[i][4] || ''),
+          updated_by: String(progData[i][5] || ''),
+        };
+      }
+
+      Object.keys(entriesBySupDate).forEach(key => {
+        const parts = key.split('__');
+        if (parts.length !== 2) return;
+        const supId = parts[0];
+        const dateIso = normalizeDateValue(parts[1]);
+        if (!supId || !dateIso || dateIso.length < 7) return;
+        const mes = dateIso.slice(0, 7);
+        const mapKey = mes + '|' + grupo + '|' + supId;
+        if (!progMap[mapKey]) {
+          progMap[mapKey] = {
+            mes: mes,
+            grupo: grupo,
+            supervisor_id: supId,
+            turnos: {},
+            updated_at: nowIso,
+            updated_by: usuario,
+          };
+        }
+        const entry = entriesBySupDate[key];
+        if (!entry || (!entry.shift && (!entry.empresas || entry.empresas.length === 0))) {
+          delete progMap[mapKey].turnos[dateIso];
+        } else {
+          progMap[mapKey].turnos[dateIso] = {
+            shift: String(entry.shift || '').trim(),
+            ...(Array.isArray(entry.empresas) && entry.empresas.length > 0 ? { empresas: entry.empresas } : {}),
+          };
+        }
+        progMap[mapKey].updated_at = nowIso;
+        progMap[mapKey].updated_by = usuario;
+      });
+
+      const finalProgRows = Object.keys(progMap).map(k => {
+        const item = progMap[k];
+        return [
+          item.mes,
+          item.grupo,
+          item.supervisor_id,
+          JSON.stringify(item.turnos),
+          item.updated_at,
+          item.updated_by,
+        ];
+      });
+
+      progSheet.clearContents();
+      progSheet.getRange(1, 1, 1, SUP_PROGRAMACION_HEADERS.length).setValues([SUP_PROGRAMACION_HEADERS]);
+      if (finalProgRows.length > 0) {
+        progSheet.getRange(2, 1, finalProgRows.length, 1).setNumberFormat('@');
+        progSheet.getRange(2, 1, finalProgRows.length, SUP_PROGRAMACION_HEADERS.length).setValues(finalProgRows);
+      }
+
+      // 2. Upsert Sup_Guardias by (fecha, grupo)
+      const gSheet = getOrCreateSheet(SHEETS.SUP_GUARDIAS, SUP_GUARDIAS_HEADERS);
+      const gData = gSheet.getDataRange().getValues();
+      const gMap = {};
+      for (let i = 1; i < gData.length; i++) {
+        const f = normalizeDateValue(gData[i][0]);
+        const g = normalizeGroup(gData[i][1], 'BT');
+        if (!f) continue;
+        gMap[f + '|' + g] = [
+          f,
+          g,
+          String(gData[i][2] || ''),
+          String(gData[i][3] || '19:00 - 07:00'),
+          String(gData[i][4] || ''),
+          String(gData[i][5] || '07:00 - 19:00'),
+          String(gData[i][6] || ''),
+          String(gData[i][7] || ''),
+        ];
+      }
+
+      Object.keys(guardiasByDate).forEach(dateIso => {
+        const normDate = normalizeDateValue(dateIso);
+        const item = guardiasByDate[dateIso];
+        if (!normDate || !item) return;
+        const g = normalizeGroup(item.grupo, grupo);
+        gMap[normDate + '|' + g] = [
+          normDate,
+          g,
+          parseCsvList(item.referible_ids).join(','),
+          String(item.referible_horario || '19:00 - 07:00').trim(),
+          parseCsvList(item.coordinacion_ids).join(','),
+          String(item.coordinacion_horario || '07:00 - 19:00').trim(),
+          nowIso,
+          usuario,
+        ];
+      });
+
+      const finalGuardiaRows = Object.keys(gMap).sort().map(k => gMap[k]);
+      gSheet.clearContents();
+      gSheet.getRange(1, 1, 1, SUP_GUARDIAS_HEADERS.length).setValues([SUP_GUARDIAS_HEADERS]);
+      if (finalGuardiaRows.length > 0) {
+        gSheet.getRange(2, 1, finalGuardiaRows.length, 1).setNumberFormat('@');
+        gSheet.getRange(2, 1, finalGuardiaRows.length, SUP_GUARDIAS_HEADERS.length).setValues(finalGuardiaRows);
+      }
+
+      try {
+        getSheet(SHEETS.AUDITORIA).appendRow([
+          nowIso,
+          usuario,
+          'PLUZ',
+          grupo,
+          'SAVE_SUP_SCHEDULE',
+          Object.keys(entriesBySupDate).length + ' celdas, ' + Object.keys(guardiasByDate).length + ' guardias',
+        ]);
+      } catch (_) {}
+
+      return jsonResponse({ ok: true });
     }
 
     return jsonResponse({ ok: false, error: 'Acción POST no soportada: ' + action });
