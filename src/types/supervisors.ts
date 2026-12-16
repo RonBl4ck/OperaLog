@@ -8,6 +8,11 @@ export type SupervisorAccessLevel = 'DAY' | 'VIEW_MONTH' | 'PLANNER';
 
 export type PlannerBrush = 'WORK' | 'FDSO' | 'VAC' | '';
 
+export type ActivePlannerTool =
+  | { kind: 'SHIFT'; brush: PlannerBrush }
+  | { kind: 'COMPANY'; company: string }
+  | { kind: 'CLEAR_COMPANIES' };
+
 export type ShiftBlock = 'MORNING' | 'AFTERNOON';
 
 export interface SupervisorProfile {

@@ -74,8 +74,14 @@ describe('SupervisorDayCard', () => {
         grupo="BT"
         profiles={PROFILES}
         entriesBySupDate={{
-          [makeEntryKey('p-anthony', '2026-10-30')]: { shift: 'PE27' },
-          [makeEntryKey('p-fidel', '2026-10-30')]: { shift: 'PE28' },
+          [makeEntryKey('p-anthony', '2026-10-30')]: {
+            shift: 'PE27',
+            empresas: ['ALFACO', 'COBRA', 'DOMINION'],
+          },
+          [makeEntryKey('p-fidel', '2026-10-30')]: {
+            shift: 'PE28',
+            empresas: ['LARI', 'PA'],
+          },
           [makeEntryKey('p-cesar', '2026-10-30')]: { shift: 'FDSO' },
         }}
         guardia={guardia}
@@ -113,5 +119,24 @@ describe('SupervisorDayCard', () => {
     expect(screen.getByText(/Franco \/ Vacaciones hoy/i)).toBeTruthy();
     expect(screen.getByText(/Cesar Ugarte \(Franco\)/i)).toBeTruthy();
     expect(screen.getByRole('button', { name: /Copiar para WhatsApp/i })).toBeTruthy();
+  });
+
+  it('ignores profile.empresas when entry.empresas is not set and falls back to General', () => {
+    render(
+      <SupervisorDayCard
+        fecha="2026-10-30"
+        grupo="BT"
+        profiles={PROFILES}
+        entriesBySupDate={{
+          [makeEntryKey('p-anthony', '2026-10-30')]: { shift: 'PE27' },
+        }}
+        guardia={createEmptyDayGuardia('2026-10-30', 'BT')}
+        highlightContrata="ALFACO"
+        isAdmin={false}
+      />,
+    );
+
+    expect(screen.getByText('General')).toBeTruthy();
+    expect(screen.queryByText('Tu inspector')).toBeNull();
   });
 });

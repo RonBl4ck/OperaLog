@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Building2,
   Check,
   CheckCircle2,
   Eraser,
@@ -15,6 +14,7 @@ import {
 import {
   createEmptyDayGuardia,
   makeEntryKey,
+  type ActivePlannerTool,
   type DayGuardia,
   type PlannerBrush,
   type ScheduleDay,
@@ -26,8 +26,10 @@ import {
 } from '../../types/supervisors';
 import {
   applyBlockShiftClick,
+  applyCompanyBrushToEntry,
   formatLongSpanishDate,
   getBlockCellState,
+  getContrataColor,
   validateSupervisorSchedule,
 } from '../../utils/supervisorSchedule';
 
@@ -41,7 +43,7 @@ export interface SupervisorPlannerGridProps {
   availableContratas: string[];
   editable: boolean;
   onChangeShift: (supId: string, dateIso: string, nextShift: ShiftCode) => void;
-  onChangeProfileCompanies: (supId: string, companies: string[]) => void;
+  onChangeEntryCompanies: (supId: string, dateIso: string, nextCompanies: string[]) => void;
   onChangeDayGuardia: (dateIso: string, patch: Partial<DayGuardia>) => void;
   onApplyGuardiaToWeek?: (weekDays: ScheduleDay[], source: DayGuardia) => void;
   onEditProfile: (profile: SupervisorProfile) => void;
@@ -71,17 +73,19 @@ export function SupervisorPlannerGrid({
   availableContratas,
   editable,
   onChangeShift,
-  onChangeProfileCompanies,
+  onChangeEntryCompanies,
   onChangeDayGuardia,
   onApplyGuardiaToWeek,
   onEditProfile,
   onValidationMessage,
 }: SupervisorPlannerGridProps) {
-  const [activeBrush, setActiveBrush] = useState<PlannerBrush>('WORK');
+  const [activeTool, setActiveTool] = useState<ActivePlannerTool>({
+    kind: 'SHIFT',
+    brush: 'WORK',
+  });
   const [isPainting, setIsPainting] = useState(false);
+  const companyDragModeRef = useRef<'add' | 'remove'>('add');
   const [editingGuardiaDate, setEditingGuardiaDate] = useState<string | null>(null);
-  const [editingCompaniesSupId, setEditingCompaniesSupId] = useState<string | null>(null);
-  const [customCompanyInput, setCustomCompanyInput] = useState('');
 
   useEffect(() => {
     const stopPainting = () => setIsPainting(false);
@@ -130,16 +134,46 @@ export function SupervisorPlannerGrid({
     return set;
   }, [weeks]);
 
-  const handleCellAction = (sup: SupervisorProfile, dateIso: string, block: ShiftBlock) => {
+  const handleCellAction = (
+    sup: SupervisorProfile,
+    dateIso: string,
+    block: ShiftBlock,
+    isDrag = false,
+    dragCompanyMode?: 'add' | 'remove',
+  ) => {
     if (!editable) return;
-    const current = entriesBySupDate[makeEntryKey(sup.id, dateIso)]?.shift ?? '';
-    const res = applyBlockShiftClick(current, block, activeBrush);
-    if (res.rejectedReason) {
-      onValidationMessage?.(`${sup.nombre} (${dateIso}): ${res.rejectedReason}`);
+    const entryKey = makeEntryKey(sup.id, dateIso);
+    const entry = entriesBySupDate[entryKey];
+
+    if (activeTool.kind === 'SHIFT') {
+      const current = entry?.shift ?? '';
+      const res = applyBlockShiftClick(current, block, activeTool.brush);
+      if (res.rejectedReason) {
+        if (!isDrag) {
+          onValidationMessage?.(`${sup.nombre} (${dateIso}): ${res.rejectedReason}`);
+        }
+        return;
+      }
+      if (res.next !== current) {
+        onChangeShift(sup.id, dateIso, res.next);
+      }
       return;
     }
-    if (res.next !== current) {
-      onChangeShift(sup.id, dateIso, res.next);
+
+    const mode =
+      activeTool.kind === 'CLEAR_COMPANIES'
+        ? 'clear'
+        : dragCompanyMode ?? companyDragModeRef.current;
+    const company = activeTool.kind === 'COMPANY' ? activeTool.company : null;
+    const res = applyCompanyBrushToEntry(entry, block, company, mode);
+    if (res.rejectedReason) {
+      if (!isDrag) {
+        onValidationMessage?.(`${sup.nombre} (${dateIso}): ${res.rejectedReason}`);
+      }
+      return;
+    }
+    if (res.changed) {
+      onChangeEntryCompanies(sup.id, dateIso, res.nextCompanies);
     }
   };
 
@@ -154,7 +188,7 @@ export function SupervisorPlannerGrid({
       <>
         <tr>
           <td
-            colSpan={days.length + 2}
+            colSpan={days.length + 1}
             className="px-3 py-2 text-xs font-extrabold tracking-wide uppercase border-y"
             style={{
               backgroundColor: isMorning ? 'rgba(251, 193, 64, 0.22)' : 'rgba(60, 90, 159, 0.12)',
@@ -172,7 +206,7 @@ export function SupervisorPlannerGrid({
         {inspectors.length === 0 ? (
           <tr>
             <td
-              colSpan={days.length + 2}
+              colSpan={days.length + 1}
               className="px-4 py-6 text-center text-xs"
               style={{ color: 'var(--pluz-muted)' }}
             >
@@ -208,57 +242,18 @@ export function SupervisorPlannerGrid({
                 </div>
               </td>
 
-              {/* Sticky Col 2: Empresas */}
-              <td
-                className="sticky left-[175px] z-10 bg-white px-2.5 py-2 border-r min-w-[155px] max-w-[190px]"
-                style={{ borderColor: 'var(--pluz-border)' }}
-              >
-                <div className="flex flex-wrap items-center gap-1">
-                  {sup.empresas.length === 0 ? (
-                    <span className="text-[10px] text-slate-400">Sin empresas</span>
-                  ) : (
-                    sup.empresas.map((emp) => (
-                      <span
-                        key={emp}
-                        className="px-1.5 py-0.5 rounded text-[10px] font-bold border"
-                        style={{
-                          backgroundColor: '#F1F5F9',
-                          color: '#334155',
-                          borderColor: '#CBD5E1',
-                        }}
-                      >
-                        {emp}
-                      </span>
-                    ))
-                  )}
-                  {editable && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingCompaniesSupId(sup.id);
-                        setCustomCompanyInput('');
-                      }}
-                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold border hover:bg-blue-50 cursor-pointer"
-                      style={{
-                        borderColor: 'rgba(60, 90, 159, 0.35)',
-                        color: 'var(--pluz-primary)',
-                      }}
-                      title="Asignar empresas"
-                      aria-label={`Asignar empresas a ${sup.nombre}`}
-                    >
-                      <Building2 className="w-2.5 h-2.5" />
-                      <span>Editar</span>
-                    </button>
-                  )}
-                </div>
-              </td>
-
               {/* Day cells */}
               {days.map((d) => {
-                const shift = entriesBySupDate[makeEntryKey(sup.id, d.iso)]?.shift ?? '';
+                const entry = entriesBySupDate[makeEntryKey(sup.id, d.iso)];
+                const shift = entry?.shift ?? '';
                 const cellState = getBlockCellState(shift, block);
+                const entryEmpresas = cellState.mark === 'T' ? (entry?.empresas ?? []) : [];
                 const isSep = weekStartSet.has(d.iso);
                 const hasWarn = validation.cellWarnings.has(makeEntryKey(sup.id, d.iso));
+                const activeCompanyHighlighted =
+                  editable &&
+                  activeTool.kind === 'COMPANY' &&
+                  entryEmpresas.includes(activeTool.company);
 
                 let bg = '#FFFFFF';
                 let fg = '#94A3B8';
@@ -276,6 +271,12 @@ export function SupervisorPlannerGrid({
                   fg = '#854D0E';
                 }
 
+                const tooltipText = cellState.blocked
+                  ? `${sup.nombre} · ${d.iso}: ${cellState.reason}`
+                  : entryEmpresas.length > 0
+                    ? `${sup.nombre} · ${d.iso}: ${cellState.mark} — ${entryEmpresas.join(', ')}`
+                    : `${sup.nombre} · ${d.iso}: ${cellState.mark || 'Sin asignar'}`;
+
                 return (
                   <td
                     key={d.iso}
@@ -285,19 +286,20 @@ export function SupervisorPlannerGrid({
                       if (!editable) return;
                       e.preventDefault();
                       setIsPainting(true);
-                      handleCellAction(sup, d.iso, block);
+                      let dragMode: 'add' | 'remove' | undefined;
+                      if (activeTool.kind === 'COMPANY') {
+                        dragMode = entryEmpresas.includes(activeTool.company) ? 'remove' : 'add';
+                        companyDragModeRef.current = dragMode;
+                      }
+                      handleCellAction(sup, d.iso, block, false, dragMode);
                     }}
                     onMouseEnter={() => {
                       if (editable && isPainting) {
-                        handleCellAction(sup, d.iso, block);
+                        handleCellAction(sup, d.iso, block, true);
                       }
                     }}
-                    title={
-                      cellState.blocked
-                        ? `${sup.nombre} · ${d.iso}: ${cellState.reason}`
-                        : `${sup.nombre} · ${d.iso}: ${cellState.mark || 'Sin asignar'}`
-                    }
-                    className={`text-center text-xs font-extrabold select-none h-9 min-w-[34px] border-r transition-colors ${
+                    title={tooltipText}
+                    className={`text-center text-xs font-extrabold select-none h-10 min-w-[36px] border-r transition-colors px-0.5 ${
                       isSep ? 'border-l-2 border-l-slate-400' : ''
                     } ${
                       editable
@@ -310,13 +312,34 @@ export function SupervisorPlannerGrid({
                       background: bg,
                       color: fg,
                       borderColor: 'var(--pluz-border)',
-                      boxShadow: hasWarn ? 'inset 0 0 0 2px #E63946' : undefined,
+                      boxShadow: hasWarn
+                        ? 'inset 0 0 0 2px #E63946'
+                        : activeCompanyHighlighted && activeTool.kind === 'COMPANY'
+                          ? `inset 0 0 0 2px ${getContrataColor(activeTool.company)}`
+                          : undefined,
                     }}
                   >
                     {cellState.blocked ? (
                       <Lock className="w-3 h-3 mx-auto opacity-55" />
                     ) : (
-                      cellState.mark || ''
+                      <div className="flex flex-col items-center justify-center gap-0.5 leading-none">
+                        <span>{cellState.mark || ''}</span>
+                        {entryEmpresas.length > 0 && (
+                          <div
+                            data-testid={`dots-${block}-${sup.id}-${d.iso}`}
+                            className="flex flex-wrap items-center justify-center gap-0.5 max-w-[30px]"
+                          >
+                            {entryEmpresas.map((emp) => (
+                              <span
+                                key={emp}
+                                className="w-2 h-2 rounded-full shrink-0 border border-white/80 shadow-2xs"
+                                style={{ backgroundColor: getContrataColor(emp) }}
+                                title={emp}
+                              />
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     )}
                   </td>
                 );
@@ -328,7 +351,6 @@ export function SupervisorPlannerGrid({
         {/* Coverage Row */}
         <tr className="border-b bg-slate-50" style={{ borderColor: 'var(--pluz-border)' }}>
           <td
-            colSpan={2}
             className="sticky left-0 z-10 bg-slate-50 px-3 py-1.5 text-[11px] font-bold border-r"
             style={{ color: 'var(--pluz-muted)', borderColor: 'var(--pluz-border)' }}
           >
@@ -366,59 +388,139 @@ export function SupervisorPlannerGrid({
     ? weeks.find((w) => w.days.some((d) => d.iso === editingGuardiaDate)) ?? null
     : null;
 
-  const editingCompaniesSup = editingCompaniesSupId
-    ? profilesById.get(editingCompaniesSupId) ?? null
-    : null;
-
   const allCompanyOptions = useMemo(() => {
-    const set = new Set<string>(availableContratas);
-    for (const p of profiles) {
-      for (const e of p.empresas) set.add(e);
+    const set = new Set<string>(availableContratas.map((c) => c.trim().toUpperCase()));
+    for (const entry of Object.values(entriesBySupDate)) {
+      for (const e of entry.empresas ?? []) {
+        const clean = e.trim().toUpperCase();
+        if (clean) set.add(clean);
+      }
     }
     return Array.from(set).filter(Boolean).sort((a, b) => a.localeCompare(b));
-  }, [availableContratas, profiles]);
+  }, [availableContratas, entriesBySupDate]);
 
   return (
     <div className="space-y-4">
-      {/* Brush Palette (only in PLANNER mode) */}
-      {editable && (
+      {/* Brush Palette (only in PLANNER mode) or Read-only Contrata Legend */}
+      {editable ? (
         <div
-          className="rounded-xl border bg-white px-3.5 py-2.5 flex flex-wrap items-center gap-2"
+          className="rounded-xl border bg-white px-3.5 py-2.5 space-y-2.5"
           style={{ borderColor: 'var(--pluz-border)' }}
         >
-          <span className="text-xs font-bold mr-1" style={{ color: 'var(--pluz-muted)' }}>
-            Pincel activo:
-          </span>
-          {BRUSHES.map((b) => {
-            const selected = activeBrush === b.id;
-            return (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-bold mr-1" style={{ color: 'var(--pluz-muted)' }}>
+              Pincel activo:
+            </span>
+            {BRUSHES.map((b) => {
+              const selected = activeTool.kind === 'SHIFT' && activeTool.brush === b.id;
+              return (
+                <button
+                  key={b.id || 'clear'}
+                  type="button"
+                  onClick={() => setActiveTool({ kind: 'SHIFT', brush: b.id })}
+                  className="tactile-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer"
+                  style={{
+                    backgroundColor: selected ? 'var(--pluz-primary)' : '#FFFFFF',
+                    color: selected ? '#FFFFFF' : 'var(--pluz-ink)',
+                    borderColor: selected ? 'var(--pluz-primary)' : 'var(--pluz-border)',
+                  }}
+                >
+                  {b.id === '' ? (
+                    <Eraser className="w-3.5 h-3.5" />
+                  ) : (
+                    <span
+                      className="w-3 h-3 rounded-sm border border-black/15"
+                      style={{ backgroundColor: b.swatch }}
+                    />
+                  )}
+                  <span>{b.label}</span>
+                </button>
+              );
+            })}
+            <span className="text-[11px] ml-auto hidden md:inline" style={{ color: 'var(--pluz-muted)' }}>
+              Haz clic o arrastra sobre las celdas. Si ya está en Tarde, Mañana se bloquea automáticamente.
+            </span>
+          </div>
+
+          {allCompanyOptions.length > 0 && (
+            <div
+              className="pt-2 border-t flex flex-wrap items-center gap-2"
+              style={{ borderColor: 'var(--pluz-border)' }}
+            >
+              <span className="text-xs font-bold mr-1" style={{ color: 'var(--pluz-muted)' }}>
+                Pincel de contrata:
+              </span>
+              {allCompanyOptions.map((emp) => {
+                const selected = activeTool.kind === 'COMPANY' && activeTool.company === emp;
+                const dotColor = getContrataColor(emp);
+                return (
+                  <button
+                    key={emp}
+                    type="button"
+                    onClick={() => setActiveTool({ kind: 'COMPANY', company: emp })}
+                    className="tactile-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer"
+                    style={{
+                      backgroundColor: selected ? dotColor : '#FFFFFF',
+                      color: selected ? '#FFFFFF' : 'var(--pluz-ink)',
+                      borderColor: selected ? dotColor : 'var(--pluz-border)',
+                    }}
+                  >
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0 border"
+                      style={{
+                        backgroundColor: selected ? '#FFFFFF' : dotColor,
+                        borderColor: selected ? 'rgba(255,255,255,0.6)' : 'rgba(0,0,0,0.12)',
+                      }}
+                    />
+                    <span>{emp}</span>
+                  </button>
+                );
+              })}
               <button
-                key={b.id || 'clear'}
                 type="button"
-                onClick={() => setActiveBrush(b.id)}
-                className="tactile-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer"
+                onClick={() => setActiveTool({ kind: 'CLEAR_COMPANIES' })}
+                className="tactile-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer"
                 style={{
-                  backgroundColor: selected ? 'var(--pluz-primary)' : '#FFFFFF',
-                  color: selected ? '#FFFFFF' : 'var(--pluz-ink)',
-                  borderColor: selected ? 'var(--pluz-primary)' : 'var(--pluz-border)',
+                  backgroundColor:
+                    activeTool.kind === 'CLEAR_COMPANIES' ? '#334155' : '#FFFFFF',
+                  color: activeTool.kind === 'CLEAR_COMPANIES' ? '#FFFFFF' : 'var(--pluz-muted)',
+                  borderColor:
+                    activeTool.kind === 'CLEAR_COMPANIES' ? '#334155' : 'var(--pluz-border)',
                 }}
               >
-                {b.id === '' ? (
-                  <Eraser className="w-3.5 h-3.5" />
-                ) : (
-                  <span
-                    className="w-3 h-3 rounded-sm border border-black/15"
-                    style={{ backgroundColor: b.swatch }}
-                  />
-                )}
-                <span>{b.label}</span>
+                <Eraser className="w-3 h-3" />
+                <span>Quitar contratas</span>
               </button>
-            );
-          })}
-          <span className="text-[11px] ml-auto hidden md:inline" style={{ color: 'var(--pluz-muted)' }}>
-            Haz clic o arrastra sobre las celdas. Si ya está en Tarde, Mañana se bloquea automáticamente.
-          </span>
+              <span className="text-[11px] ml-auto hidden lg:inline" style={{ color: 'var(--pluz-muted)' }}>
+                Haz clic o arrastra sobre celdas con turno (T) para asignar o quitar contratas.
+              </span>
+            </div>
+          )}
         </div>
+      ) : (
+        allCompanyOptions.length > 0 && (
+          <div
+            className="rounded-xl border bg-white px-3.5 py-2 flex flex-wrap items-center gap-2.5"
+            style={{ borderColor: 'var(--pluz-border)' }}
+          >
+            <span className="text-xs font-bold" style={{ color: 'var(--pluz-muted)' }}>
+              Contratas:
+            </span>
+            {allCompanyOptions.map((emp) => (
+              <span
+                key={emp}
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-bold border bg-slate-50"
+                style={{ borderColor: 'var(--pluz-border)', color: 'var(--pluz-ink)' }}
+              >
+                <span
+                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: getContrataColor(emp) }}
+                />
+                <span>{emp}</span>
+              </span>
+            ))}
+          </div>
+        )
       )}
 
       {/* Main Grid Table */}
@@ -436,12 +538,6 @@ export function SupervisorPlannerGrid({
                   style={{ backgroundColor: '#2B4D9B', borderColor: 'rgba(255,255,255,0.2)' }}
                 >
                   Supervisor
-                </th>
-                <th
-                  className="sticky left-[175px] z-20 px-2.5 py-2 text-left font-bold border-r"
-                  style={{ backgroundColor: '#2B4D9B', borderColor: 'rgba(255,255,255,0.2)' }}
-                >
-                  Empresas
                 </th>
                 {weeks.map((w, wi) => (
                   <th
@@ -463,12 +559,6 @@ export function SupervisorPlannerGrid({
                   style={{ color: 'var(--pluz-muted)', borderColor: 'var(--pluz-border)' }}
                 >
                   Inspector / Cel.
-                </th>
-                <th
-                  className="sticky left-[175px] z-20 bg-slate-50 px-2.5 py-1.5 text-left text-[11px] font-semibold border-r"
-                  style={{ color: 'var(--pluz-muted)', borderColor: 'var(--pluz-border)' }}
-                >
-                  Asignación
                 </th>
                 {days.map((d) => {
                   const isSep = weekStartSet.has(d.iso);
@@ -494,7 +584,6 @@ export function SupervisorPlannerGrid({
               {/* Row 3: Daily Referible */}
               <tr className="border-b" style={{ borderColor: 'var(--pluz-border)', backgroundColor: '#EEF3FB' }}>
                 <th
-                  colSpan={2}
                   className="sticky left-0 z-20 px-3 py-1.5 text-left text-[11px] font-bold border-r"
                   style={{
                     backgroundColor: '#EEF3FB',
@@ -533,7 +622,6 @@ export function SupervisorPlannerGrid({
               {/* Row 4: Daily Coordinación */}
               <tr className="border-b" style={{ borderColor: 'var(--pluz-border)', backgroundColor: '#F0FDF4' }}>
                 <th
-                  colSpan={2}
                   className="sticky left-0 z-20 px-3 py-1.5 text-left text-[11px] font-bold border-r"
                   style={{
                     backgroundColor: '#F0FDF4',
@@ -766,118 +854,6 @@ export function SupervisorPlannerGrid({
                 <button
                   type="button"
                   onClick={() => setEditingGuardiaDate(null)}
-                  className="tactile-btn px-4 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer"
-                  style={{ backgroundColor: 'var(--pluz-primary)' }}
-                >
-                  Listo
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Quick Edit Companies for a Supervisor */}
-      {editable && editingCompaniesSup && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/45"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Empresas supervisadas por ${editingCompaniesSup.nombre}`}
-        >
-          <div
-            className="modal-surface w-full max-w-md rounded-2xl bg-white border shadow-2xl overflow-hidden"
-            style={{ borderColor: 'var(--pluz-border)' }}
-          >
-            <div
-              className="px-5 py-3.5 border-b flex items-center justify-between"
-              style={{ borderColor: 'var(--pluz-border)' }}
-            >
-              <h4 className="text-sm font-bold" style={{ color: 'var(--pluz-ink)' }}>
-                Empresas — {editingCompaniesSup.nombre}
-              </h4>
-              <button
-                type="button"
-                onClick={() => setEditingCompaniesSupId(null)}
-                className="p-1 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-4">
-              <div className="flex flex-wrap gap-1.5">
-                {allCompanyOptions.map((emp) => {
-                  const selected = editingCompaniesSup.empresas.includes(emp);
-                  return (
-                    <button
-                      key={emp}
-                      type="button"
-                      onClick={() => {
-                        const next = selected
-                          ? editingCompaniesSup.empresas.filter((c) => c !== emp)
-                          : [...editingCompaniesSup.empresas, emp];
-                        onChangeProfileCompanies(editingCompaniesSup.id, next);
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold border cursor-pointer"
-                      style={{
-                        backgroundColor: selected ? 'var(--pluz-primary)' : '#F8FAFC',
-                        color: selected ? '#FFFFFF' : '#475569',
-                        borderColor: selected ? 'var(--pluz-primary)' : '#CBD5E1',
-                      }}
-                    >
-                      {selected && <Check className="w-3 h-3" />}
-                      <span>{emp}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={customCompanyInput}
-                  onChange={(e) => setCustomCompanyInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      const clean = customCompanyInput.trim().toUpperCase();
-                      if (clean && !editingCompaniesSup.empresas.includes(clean)) {
-                        onChangeProfileCompanies(editingCompaniesSup.id, [
-                          ...editingCompaniesSup.empresas,
-                          clean,
-                        ]);
-                      }
-                      setCustomCompanyInput('');
-                    }
-                  }}
-                  placeholder="Agregar otra empresa..."
-                  className="flex-1 px-3 py-1.5 text-xs rounded-lg border outline-none"
-                  style={{ borderColor: 'var(--pluz-border)' }}
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const clean = customCompanyInput.trim().toUpperCase();
-                    if (clean && !editingCompaniesSup.empresas.includes(clean)) {
-                      onChangeProfileCompanies(editingCompaniesSup.id, [
-                        ...editingCompaniesSup.empresas,
-                        clean,
-                      ]);
-                    }
-                    setCustomCompanyInput('');
-                  }}
-                  className="tactile-btn px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer"
-                  style={{ borderColor: 'var(--pluz-border)', color: 'var(--pluz-ink)' }}
-                >
-                  Añadir
-                </button>
-              </div>
-
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => setEditingCompaniesSupId(null)}
                   className="tactile-btn px-4 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer"
                   style={{ backgroundColor: 'var(--pluz-primary)' }}
                 >

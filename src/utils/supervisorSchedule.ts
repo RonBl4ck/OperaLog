@@ -13,6 +13,46 @@ import {
 } from '../types/supervisors';
 
 const DAY_NAMES: ScheduleDay['dow'][] = ['DO', 'LU', 'MA', 'MI', 'JU', 'VI', 'SA'];
+
+export const CONTRATA_COLOR_MAP: Record<string, string> = {
+  ALFACO: '#EF4444',
+  COBRA: '#2563EB',
+  DOMINION: '#16A34A',
+  LARI: '#9333EA',
+  PA: '#F97316',
+  ALFA: '#DC2626',
+  BETA: '#0891B2',
+  LUMINA: '#D97706',
+};
+
+export const CONTRATA_FALLBACK_PALETTE: string[] = [
+  '#E11D48',
+  '#0284C7',
+  '#059669',
+  '#7C3AED',
+  '#EA580C',
+  '#0D9488',
+  '#4F46E5',
+  '#CA8A04',
+  '#DB2777',
+  '#475569',
+];
+
+export function getContrataColor(name: string): string {
+  const key = name.trim().toUpperCase();
+  if (CONTRATA_COLOR_MAP[key]) {
+    return CONTRATA_COLOR_MAP[key];
+  }
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  return CONTRATA_FALLBACK_PALETTE[hash % CONTRATA_FALLBACK_PALETTE.length];
+}
+
+export function isWorkShift(shift: ShiftCode): boolean {
+  return shift === 'PE27' || shift === 'PE28' || shift === 'PE21';
+}
 const LONG_DAY_NAMES = [
   'domingo',
   'lunes',
@@ -223,6 +263,52 @@ export function applyBlockShiftClick(
   // brush === 'WORK'
   const target: ShiftCode = block === 'MORNING' ? 'PE27' : 'PE28';
   return { next: target };
+}
+
+export function applyCompanyBrushToEntry(
+  entry: SupervisorDayEntry | undefined,
+  block: ShiftBlock,
+  company: string | null,
+  mode: 'add' | 'remove' | 'clear',
+): { nextCompanies: string[]; changed: boolean; rejectedReason?: string } {
+  const state = getBlockCellState(entry?.shift ?? '', block);
+  const cur = entry?.empresas ?? [];
+
+  if (state.blocked) {
+    return {
+      nextCompanies: cur,
+      changed: false,
+      rejectedReason: state.reason ?? 'Bloqueado por asignación en el turno opuesto.',
+    };
+  }
+
+  if (state.mark !== 'T') {
+    return {
+      nextCompanies: cur,
+      changed: false,
+      rejectedReason: 'Asigna primero un turno (T) antes de marcar una contrata.',
+    };
+  }
+
+  if (mode === 'clear') {
+    return { nextCompanies: [], changed: cur.length > 0 };
+  }
+
+  if (mode === 'add' && company) {
+    if (cur.includes(company)) {
+      return { nextCompanies: cur, changed: false };
+    }
+    return { nextCompanies: [...cur, company], changed: true };
+  }
+
+  if (mode === 'remove' && company) {
+    if (!cur.includes(company)) {
+      return { nextCompanies: cur, changed: false };
+    }
+    return { nextCompanies: cur.filter((c) => c !== company), changed: true };
+  }
+
+  return { nextCompanies: cur, changed: false };
 }
 
 export function validateSupervisorSchedule(

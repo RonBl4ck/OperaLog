@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, Plus, Trash2, Check } from 'lucide-react';
+import { X, Trash2, Check } from 'lucide-react';
 import type { OperalogGroup } from '../../types/operalog';
 import type { SupervisorProfile, SupervisorRole } from '../../types/supervisors';
 
@@ -9,7 +9,6 @@ export interface SupervisorProfileModalProps {
   initialProfile?: SupervisorProfile | null;
   defaultGrupo: OperalogGroup;
   availableGroups: OperalogGroup[];
-  availableContratas: string[];
   onSave: (profile: SupervisorProfile) => Promise<void>;
   onDeactivate?: (id: string) => Promise<void>;
 }
@@ -26,7 +25,6 @@ export function SupervisorProfileModal({
   initialProfile,
   defaultGrupo,
   availableGroups,
-  availableContratas,
   onSave,
   onDeactivate,
 }: SupervisorProfileModalProps) {
@@ -36,8 +34,6 @@ export function SupervisorProfileModal({
   const [celular, setCelular] = useState('');
   const [grupo, setGrupo] = useState<OperalogGroup>(defaultGrupo);
   const [roles, setRoles] = useState<SupervisorRole[]>(['INSPECTOR']);
-  const [empresas, setEmpresas] = useState<string[]>([]);
-  const [customCompany, setCustomCompany] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirmDeactivate, setConfirmDeactivate] = useState(false);
 
@@ -50,7 +46,6 @@ export function SupervisorProfileModal({
       setCelular(initialProfile.celular);
       setGrupo(initialProfile.grupo);
       setRoles(initialProfile.roles.length > 0 ? initialProfile.roles : ['INSPECTOR']);
-      setEmpresas(initialProfile.empresas);
     } else {
       setNombre('');
       setNombreCompleto('');
@@ -58,17 +53,11 @@ export function SupervisorProfileModal({
       setCelular('');
       setGrupo(defaultGrupo);
       setRoles(['INSPECTOR']);
-      setEmpresas([]);
     }
-    setCustomCompany('');
     setConfirmDeactivate(false);
   }, [open, initialProfile, defaultGrupo]);
 
   if (!open) return null;
-
-  const allCompanyOptions = Array.from(
-    new Set([...availableContratas, ...empresas].map((c) => c.trim()).filter(Boolean)),
-  ).sort((a, b) => a.localeCompare(b));
 
   const toggleRole = (role: SupervisorRole) => {
     setRoles((prev) => {
@@ -78,21 +67,6 @@ export function SupervisorProfileModal({
       }
       return [...prev, role];
     });
-  };
-
-  const toggleCompany = (emp: string) => {
-    setEmpresas((prev) =>
-      prev.includes(emp) ? prev.filter((c) => c !== emp) : [...prev, emp],
-    );
-  };
-
-  const addCustomCompany = () => {
-    const clean = customCompany.trim().toUpperCase();
-    if (!clean) return;
-    if (!empresas.includes(clean)) {
-      setEmpresas((prev) => [...prev, clean]);
-    }
-    setCustomCompany('');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -108,7 +82,7 @@ export function SupervisorProfileModal({
         celular: celular.trim(),
         grupo,
         roles,
-        empresas,
+        empresas: [],
         orden: initialProfile?.orden ?? 99,
         activo: true,
       });
@@ -261,58 +235,6 @@ export function SupervisorProfileModal({
                   </button>
                 );
               })}
-            </div>
-          </div>
-
-          <div>
-            <span className="block text-xs font-semibold mb-1.5 text-slate-700">
-              Empresas que supervisa
-            </span>
-            <div className="flex flex-wrap gap-1.5 mb-2">
-              {allCompanyOptions.map((emp) => {
-                const selected = empresas.includes(emp);
-                return (
-                  <button
-                    key={emp}
-                    type="button"
-                    onClick={() => toggleCompany(emp)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold border cursor-pointer transition-colors"
-                    style={{
-                      backgroundColor: selected ? 'rgba(60, 90, 159, 0.12)' : '#F8FAFC',
-                      color: selected ? 'var(--pluz-primary)' : '#64748B',
-                      borderColor: selected ? 'var(--pluz-primary)' : '#CBD5E1',
-                    }}
-                  >
-                    {selected && <Check className="w-3 h-3" />}
-                    <span>{emp}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={customCompany}
-                onChange={(e) => setCustomCompany(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    addCustomCompany();
-                  }
-                }}
-                placeholder="Agregar otra empresa (ej. ALFACO, COBRA, LARI...)"
-                className="flex-1 px-3 py-1.5 text-xs rounded-lg border outline-none focus:ring-2"
-                style={{ borderColor: 'var(--pluz-border)' }}
-              />
-              <button
-                type="button"
-                onClick={addCustomCompany}
-                className="tactile-btn inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer hover:bg-slate-50"
-                style={{ borderColor: 'var(--pluz-border)', color: 'var(--pluz-ink)' }}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Añadir</span>
-              </button>
             </div>
           </div>
 

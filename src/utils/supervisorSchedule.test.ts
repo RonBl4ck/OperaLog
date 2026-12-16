@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyBlockShiftClick,
+  applyCompanyBrushToEntry,
   buildCustomWeekSegments,
   buildFourWeekRange,
   formatDayGuardiaForWhatsApp,
   getBlockCellState,
+  getContrataColor,
   shiftFourWeekAnchor,
   validateSupervisorSchedule,
 } from './supervisorSchedule';
@@ -153,5 +155,54 @@ describe('formatDayGuardiaForWhatsApp', () => {
     expect(text).toContain('Jose Rodriguez');
     expect(text).toContain('Anthony Arcos');
     expect(text).toContain('ALFACO / COBRA');
+  });
+});
+
+describe('contrata color palette & per-day brush helpers', () => {
+  it('returns consistent colors with ALFACO in red and deterministic fallback', () => {
+    expect(getContrataColor('ALFACO')).toBe('#EF4444');
+    expect(getContrataColor(' alfaco ')).toBe('#EF4444');
+    expect(getContrataColor('NUEVA_CONTRATA')).toBe(getContrataColor('nueva_contrata'));
+  });
+
+  it('adds multiple contratas, removes individual ones, clears all, and rejects non-work cells', () => {
+    const emptyRes = applyCompanyBrushToEntry(undefined, 'MORNING', 'ALFACO', 'add');
+    expect(emptyRes.changed).toBe(false);
+    expect(emptyRes.rejectedReason).toBeTruthy();
+
+    const fdsoRes = applyCompanyBrushToEntry({ shift: 'FDSO' }, 'MORNING', 'ALFACO', 'add');
+    expect(fdsoRes.changed).toBe(false);
+    expect(fdsoRes.rejectedReason).toBeTruthy();
+
+    const blockedRes = applyCompanyBrushToEntry({ shift: 'PE28' }, 'MORNING', 'ALFACO', 'add');
+    expect(blockedRes.changed).toBe(false);
+    expect(blockedRes.rejectedReason).toBeTruthy();
+
+    const add1 = applyCompanyBrushToEntry({ shift: 'PE27' }, 'MORNING', 'ALFACO', 'add');
+    expect(add1).toEqual({ nextCompanies: ['ALFACO'], changed: true });
+
+    const add2 = applyCompanyBrushToEntry(
+      { shift: 'PE27', empresas: add1.nextCompanies },
+      'MORNING',
+      'COBRA',
+      'add',
+    );
+    expect(add2).toEqual({ nextCompanies: ['ALFACO', 'COBRA'], changed: true });
+
+    const remove1 = applyCompanyBrushToEntry(
+      { shift: 'PE27', empresas: add2.nextCompanies },
+      'MORNING',
+      'ALFACO',
+      'remove',
+    );
+    expect(remove1).toEqual({ nextCompanies: ['COBRA'], changed: true });
+
+    const clearAll = applyCompanyBrushToEntry(
+      { shift: 'PE27', empresas: add2.nextCompanies },
+      'MORNING',
+      null,
+      'clear',
+    );
+    expect(clearAll).toEqual({ nextCompanies: [], changed: true });
   });
 });

@@ -79,7 +79,7 @@ function buildSeededProfiles(): SupervisorProfile[] {
       celular: '938181449',
       grupo: 'BT',
       roles: ['INSPECTOR'],
-      empresas: ['ALFACO', 'COBRA', 'DOMINION', 'ALFA'],
+      empresas: [],
       orden: 4,
       activo: true,
     },
@@ -91,7 +91,7 @@ function buildSeededProfiles(): SupervisorProfile[] {
       celular: '976406119',
       grupo: 'BT',
       roles: ['INSPECTOR'],
-      empresas: ['LARI', 'PA', 'BETA'],
+      empresas: [],
       orden: 5,
       activo: true,
     },
@@ -103,7 +103,7 @@ function buildSeededProfiles(): SupervisorProfile[] {
       celular: '985547801',
       grupo: 'BT',
       roles: ['INSPECTOR'],
-      empresas: ['ALFACO', 'COBRA'],
+      empresas: [],
       orden: 6,
       activo: true,
     },
@@ -115,7 +115,7 @@ function buildSeededProfiles(): SupervisorProfile[] {
       celular: '985594496',
       grupo: 'BT',
       roles: ['INSPECTOR'],
-      empresas: ['DOMINION', 'LARI'],
+      empresas: [],
       orden: 7,
       activo: true,
     },
@@ -127,7 +127,7 @@ function buildSeededProfiles(): SupervisorProfile[] {
       celular: '975785679',
       grupo: 'AP',
       roles: ['INSPECTOR', 'REFERIBLE'],
-      empresas: ['LUMINA'],
+      empresas: [],
       orden: 1,
       activo: true,
     },
@@ -139,7 +139,7 @@ function buildSeededProfiles(): SupervisorProfile[] {
       celular: '980368432',
       grupo: 'AP',
       roles: ['INSPECTOR', 'COORDINADOR'],
-      empresas: ['LUMINA'],
+      empresas: [],
       orden: 2,
       activo: true,
     },
@@ -161,26 +161,26 @@ function buildSeededDemoState(): DemoStoreState {
 
     // Rotate Morning / Afternoon every week for BT inspectors
     const evenWeek = weekNum % 2 === 0;
-    entriesBySupDate[makeEntryKey('sup-anthony', d.iso)] = {
-      shift: isSunday ? 'FDSO' : evenWeek ? 'PE27' : 'PE28',
-    };
-    entriesBySupDate[makeEntryKey('sup-fidel', d.iso)] = {
-      shift: isSaturday ? 'FDSO' : evenWeek ? 'PE27' : 'PE28',
-    };
-    entriesBySupDate[makeEntryKey('sup-cesar', d.iso)] = {
-      shift: isSunday ? 'FDSO' : evenWeek ? 'PE28' : 'PE27',
-    };
-    entriesBySupDate[makeEntryKey('sup-abdias', d.iso)] = {
-      shift: isSaturday ? 'FDSO' : evenWeek ? 'PE28' : 'PE27',
-    };
+    entriesBySupDate[makeEntryKey('sup-anthony', d.iso)] = isSunday
+      ? { shift: 'FDSO' }
+      : { shift: evenWeek ? 'PE27' : 'PE28', empresas: ['ALFACO', 'COBRA', 'DOMINION', 'ALFA'] };
+    entriesBySupDate[makeEntryKey('sup-fidel', d.iso)] = isSaturday
+      ? { shift: 'FDSO' }
+      : { shift: evenWeek ? 'PE27' : 'PE28', empresas: ['LARI', 'PA', 'BETA'] };
+    entriesBySupDate[makeEntryKey('sup-cesar', d.iso)] = isSunday
+      ? { shift: 'FDSO' }
+      : { shift: evenWeek ? 'PE28' : 'PE27', empresas: ['ALFACO', 'COBRA'] };
+    entriesBySupDate[makeEntryKey('sup-abdias', d.iso)] = isSaturday
+      ? { shift: 'FDSO' }
+      : { shift: evenWeek ? 'PE28' : 'PE27', empresas: ['DOMINION', 'LARI'] };
 
     // AP inspectors
-    entriesBySupDate[makeEntryKey('sup-paula', d.iso)] = {
-      shift: isSunday ? 'FDSO' : 'PE27',
-    };
-    entriesBySupDate[makeEntryKey('sup-walter', d.iso)] = {
-      shift: isSunday ? 'FDSO' : 'PE28',
-    };
+    entriesBySupDate[makeEntryKey('sup-paula', d.iso)] = isSunday
+      ? { shift: 'FDSO' }
+      : { shift: 'PE27', empresas: ['LUMINA'] };
+    entriesBySupDate[makeEntryKey('sup-walter', d.iso)] = isSunday
+      ? { shift: 'FDSO' }
+      : { shift: 'PE28', empresas: ['LUMINA'] };
 
     const refId = weekNum % 2 === 0 ? 'sup-jose' : 'sup-marco';
     guardiasByDateKey[`BT__${d.iso}`] = {

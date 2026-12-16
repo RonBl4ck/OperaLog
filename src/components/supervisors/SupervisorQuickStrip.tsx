@@ -26,7 +26,7 @@ import {
   type SupervisorDayEntry,
   type SupervisorProfile,
 } from '../../types/supervisors';
-import { buildCurrentWeekRange } from '../../utils/supervisorSchedule';
+import { buildCurrentWeekRange, getContrataColor, isWorkShift } from '../../utils/supervisorSchedule';
 import { SupervisorDayCard } from './SupervisorDayCard';
 
 export interface SupervisorQuickStripProps {
@@ -126,8 +126,7 @@ export function SupervisorQuickStrip({
   const todayRows = useMemo(() => {
     const mapRow = (sup: SupervisorProfile) => {
       const entry = entriesBySupDate[makeEntryKey(sup.id, todayIso)];
-      const companies =
-        entry?.empresas && entry.empresas.length > 0 ? entry.empresas : sup.empresas;
+      const companies = entry?.empresas ?? [];
       const isMine =
         normalizedContrata.length > 0 &&
         companies.some((c) => c.trim().toUpperCase() === normalizedContrata);
@@ -376,13 +375,12 @@ export function SupervisorQuickStrip({
                 {activeInspectors.map((sup) => (
                   <tr key={sup.id} className="border-t" style={{ borderColor: 'var(--pluz-border)' }}>
                     <td className="px-2.5 py-1.5 font-semibold text-slate-800">
-                      {sup.nombre}{' '}
-                      <span className="text-[10px] text-slate-400">
-                        ({sup.empresas.join(' / ') || 'General'})
-                      </span>
+                      {sup.nombre}
                     </td>
                     {currentWeek.days.map((d) => {
-                      const shift = entriesBySupDate[makeEntryKey(sup.id, d.iso)]?.shift ?? '';
+                      const entry = entriesBySupDate[makeEntryKey(sup.id, d.iso)];
+                      const shift = entry?.shift ?? '';
+                      const entryEmpresas = isWorkShift(shift) ? (entry?.empresas ?? []) : [];
                       let label = '—';
                       let bg = '#FFFFFF';
                       let fg = '#94A3B8';
@@ -408,8 +406,26 @@ export function SupervisorQuickStrip({
                           key={d.iso}
                           className="px-2 py-1.5 text-center font-bold"
                           style={{ backgroundColor: bg, color: fg }}
+                          title={
+                            entryEmpresas.length > 0
+                              ? `${label} — ${entryEmpresas.join(', ')}`
+                              : label
+                          }
                         >
-                          {label}
+                          <div className="flex flex-col items-center gap-0.5">
+                            <span>{label}</span>
+                            {entryEmpresas.length > 0 && (
+                              <div className="flex flex-wrap items-center justify-center gap-0.5">
+                                {entryEmpresas.map((emp) => (
+                                  <span
+                                    key={emp}
+                                    className="w-1.5 h-1.5 rounded-full"
+                                    style={{ backgroundColor: getContrataColor(emp) }}
+                                  />
+                                ))}
+                              </div>
+                            )}
+                          </div>
                         </td>
                       );
                     })}

@@ -40,6 +40,7 @@ import {
   buildCustomWeekSegments,
   buildFourWeekRange,
   formatDayGuardiaForWhatsApp,
+  isWorkShift,
   shiftFourWeekAnchor,
 } from '../../utils/supervisorSchedule';
 import { exportHrMatrixXlsx } from '../../utils/supervisorHrExport';
@@ -186,7 +187,7 @@ export function SupervisorsTab({
       onToast({
         type: 'success',
         title: 'Planificador habilitado',
-        description: 'Ya puedes editar turnos, guardias diarias, empresas y perfiles.',
+        description: 'Ya puedes editar turnos, contratas por día, guardias diarias y perfiles.',
       });
     } catch (err) {
       setUnlockError(err instanceof Error ? err.message : 'Contraseña incorrecta.');
@@ -203,8 +204,7 @@ export function SupervisorsTab({
 
     const toRow = (sup: SupervisorProfile) => {
       const entry = entriesBySupDate[makeEntryKey(sup.id, todayIso)];
-      const companies =
-        entry?.empresas && entry.empresas.length > 0 ? entry.empresas : sup.empresas;
+      const companies = entry?.empresas ?? [];
       return { name: sup.nombre, companies, phone: sup.celular, shift: entry?.shift ?? '' };
     };
 
@@ -242,10 +242,35 @@ export function SupervisorsTab({
 
   const handleChangeShift = (supId: string, dateIso: string, nextShift: ShiftCode) => {
     const key = makeEntryKey(supId, dateIso);
-    setEntriesBySupDate((prev) => ({
-      ...prev,
-      [key]: { ...(prev[key] ?? { shift: '' }), shift: nextShift },
-    }));
+    setEntriesBySupDate((prev) => {
+      const existing = prev[key];
+      return {
+        ...prev,
+        [key]: {
+          shift: nextShift,
+          empresas: isWorkShift(nextShift) ? existing?.empresas : undefined,
+        },
+      };
+    });
+    setIsDirty(true);
+  };
+
+  const handleChangeEntryCompanies = (
+    supId: string,
+    dateIso: string,
+    nextCompanies: string[],
+  ) => {
+    const key = makeEntryKey(supId, dateIso);
+    setEntriesBySupDate((prev) => {
+      const existing = prev[key] ?? { shift: '' as ShiftCode };
+      return {
+        ...prev,
+        [key]: {
+          ...existing,
+          empresas: nextCompanies.length > 0 ? nextCompanies : undefined,
+        },
+      };
+    });
     setIsDirty(true);
   };
 
@@ -305,26 +330,6 @@ export function SupervisorsTab({
         description: err instanceof Error ? err.message : 'Intente nuevamente.',
       });
       throw err;
-    }
-  };
-
-  const handleChangeProfileCompanies = async (supId: string, companies: string[]) => {
-    const target = profiles.find((p) => p.id === supId);
-    if (!target) return;
-    const updated: SupervisorProfile = { ...target, empresas: companies };
-    setProfiles((prev) => prev.map((p) => (p.id === supId ? updated : p)));
-    try {
-      await saveSupProfile({
-        profile: updated,
-        usuario: user.usuario,
-        supPassword: plannerPassword,
-      });
-    } catch (err) {
-      onToast({
-        type: 'error',
-        title: 'No se pudo actualizar empresas',
-        description: err instanceof Error ? err.message : 'Intente nuevamente.',
-      });
     }
   };
 
@@ -658,9 +663,7 @@ export function SupervisorsTab({
           availableContratas={contratas}
           editable={isHistoryUnlocked && isPlannerUnlocked}
           onChangeShift={handleChangeShift}
-          onChangeProfileCompanies={(supId, comps) =>
-            void handleChangeProfileCompanies(supId, comps)
-          }
+          onChangeEntryCompanies={handleChangeEntryCompanies}
           onChangeDayGuardia={handleChangeDayGuardia}
           onApplyGuardiaToWeek={handleApplyGuardiaToWeek}
           onEditProfile={(prof) => {
@@ -754,7 +757,6 @@ export function SupervisorsTab({
         initialProfile={editingProfile}
         defaultGrupo={effectiveGrupo}
         availableGroups={availableGroups}
-        availableContratas={contratas}
         onSave={handleSaveProfile}
         onDeactivate={handleDeactivateProfile}
       />

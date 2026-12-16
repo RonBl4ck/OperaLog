@@ -67,8 +67,7 @@ export function SupervisorDayCard({
 
   const resolveRow = (sup: SupervisorProfile) => {
     const entry = entriesBySupDate[makeEntryKey(sup.id, fecha)];
-    const companies =
-      entry?.empresas && entry.empresas.length > 0 ? entry.empresas : sup.empresas;
+    const companies = entry?.empresas ?? [];
     return {
       id: sup.id,
       name: sup.nombre,
