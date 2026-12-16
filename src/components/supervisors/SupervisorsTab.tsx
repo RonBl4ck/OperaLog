@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Image as ImageIcon,
   KeyRound,
   Loader2,
   Lock,
@@ -48,6 +49,7 @@ import {
   shiftFourWeekAnchor,
 } from '../../utils/supervisorSchedule';
 import { exportHrMatrixXlsx } from '../../utils/supervisorHrExport';
+import { copyScheduleImageToClipboard } from '../../utils/supervisorScheduleImage';
 import { SupervisorDayCard } from './SupervisorDayCard';
 import { SupervisorPlannerGrid } from './SupervisorPlannerGrid';
 import { SupervisorProfileModal } from './SupervisorProfileModal';
@@ -144,6 +146,7 @@ export function SupervisorsTab({
   // Data state
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [copyingImage, setCopyingImage] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
   const [profiles, setProfiles] = useState<SupervisorProfile[]>([]);
   const [entriesBySupDate, setEntriesBySupDate] = useState<Record<string, SupervisorDayEntry>>({});
@@ -502,6 +505,38 @@ export function SupervisorsTab({
     });
   };
 
+  const handleCopyScheduleImage = async () => {
+    setCopyingImage(true);
+    try {
+      const outcome = await copyScheduleImageToClipboard({
+        grupo: effectiveGrupo,
+        headerTitle: getGroupHeaderTitle(effectiveGrupo),
+        days: activeRange.days,
+        weeks: activeRange.weeks,
+        profiles,
+        entriesBySupDate,
+        guardiasByDate,
+        availableContratas: effectiveContratas,
+      });
+      onToast({
+        type: 'success',
+        title: outcome === 'copied' ? 'Imagen copiada' : 'Imagen descargada (.png)',
+        description:
+          outcome === 'copied'
+            ? 'Pega la imagen directamente en WhatsApp, Teams o correo (Ctrl+V).'
+            : 'Tu navegador bloqueó copiar imágenes; se descargó el PNG automáticamente.',
+      });
+    } catch (err) {
+      onToast({
+        type: 'error',
+        title: 'No se pudo generar la imagen',
+        description: err instanceof Error ? err.message : 'Intente nuevamente.',
+      });
+    } finally {
+      setCopyingImage(false);
+    }
+  };
+
   const guardiaToday =
     guardiasByDate[todayIso] ?? createEmptyDayGuardia(todayIso, effectiveGrupo);
 
@@ -567,6 +602,22 @@ export function SupervisorsTab({
 
           {isHistoryUnlocked && (
             <>
+              <button
+                type="button"
+                disabled={copyingImage || loading}
+                onClick={() => void handleCopyScheduleImage()}
+                className="tactile-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer hover:bg-slate-50 disabled:opacity-50"
+                style={{ borderColor: 'var(--pluz-border)', color: 'var(--pluz-primary)' }}
+                title="Copiar tabla del rango como imagen PNG"
+              >
+                {copyingImage ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ImageIcon className="w-3.5 h-3.5" />
+                )}
+                <span>Copiar imagen</span>
+              </button>
+
               <button
                 type="button"
                 onClick={handleExportHr}

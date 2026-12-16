@@ -109,9 +109,11 @@ describe('SupervisorDayCard', () => {
     expect(screen.queryByText('Fidel de la Cruz')).toBeNull();
     expect(screen.queryByText('Cesar Ugarte')).toBeNull();
     expect(screen.queryByText('ALFACO')).toBeNull();
-    expect(screen.getAllByText('COBRA').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByRole('columnheader', { name: /EMPRESAS/i })).toBeNull();
+    expect(screen.getAllByRole('columnheader', { name: /HORARIO/i }).length).toBeGreaterThanOrEqual(3);
+    expect(screen.queryByText('COBRA')).toBeNull();
     expect(screen.getByText('Tu inspector')).toBeTruthy();
-    expect(screen.getByText('08:00 - 16:00 HRS')).toBeTruthy();
+    expect(screen.getAllByText('08:00 - 16:00 HRS').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('16:00 - 24:00 HRS')).toBeTruthy();
     expect(screen.queryByText(/Copiar para WhatsApp/i)).toBeNull();
     expect(screen.queryByText(/Franco \/ Vacaciones/i)).toBeNull();

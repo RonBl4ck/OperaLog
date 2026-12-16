@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Eraser,
   Lock,
+  MessageCircle,
   Moon,
   Pencil,
   Search,
@@ -75,6 +76,10 @@ function shortPersonName(name: string): string {
   const parts = name.trim().split(/\s+/);
   if (parts.length <= 1) return name;
   return `${parts[0]} ${parts[1][0]}.`;
+}
+
+function formatPhoneDigits(phone: string): string {
+  return phone.replace(/\D+/g, '');
 }
 
 export function SupervisorPlannerGrid({
@@ -362,9 +367,22 @@ export function SupervisorPlannerGrid({
                     <div className="text-xs font-bold truncate" style={{ color: 'var(--pluz-ink)' }}>
                       {sup.nombre}
                     </div>
-                    <div className="text-[10px] truncate" style={{ color: 'var(--pluz-muted)' }}>
-                      {sup.celular || 'Sin cel.'}
-                      {sup.codigo_sap ? ` · ${sup.codigo_sap}` : ''}
+                    <div className="text-[10px] truncate flex items-center gap-1" style={{ color: 'var(--pluz-muted)' }}>
+                      {!editable && formatPhoneDigits(sup.celular) ? (
+                        <a
+                          href={`https://wa.me/51${formatPhoneDigits(sup.celular)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline"
+                          title={`Abrir chat de WhatsApp (${sup.celular})`}
+                        >
+                          <MessageCircle className="w-2.5 h-2.5 shrink-0" />
+                          <span className="tabular-nums">{sup.celular}</span>
+                        </a>
+                      ) : (
+                        <span>{sup.celular || 'Sin cel.'}</span>
+                      )}
+                      {sup.codigo_sap ? <span>· {sup.codigo_sap}</span> : null}
                     </div>
                   </div>
                   {editable && (
@@ -539,6 +557,40 @@ export function SupervisorPlannerGrid({
     if (!q) return inspectors;
     return inspectors.filter((p) => p.nombre.toLowerCase().includes(q));
   }, [inspectors, inspectorSearch]);
+
+  const isCompactWeekView = days.length <= 7;
+
+  const guardiaContactsInRange = useMemo(() => {
+    const map = new Map<
+      string,
+      { profile: SupervisorProfile; isReferible: boolean; isCoordinador: boolean }
+    >();
+    const addRole = (profile: SupervisorProfile, role: 'REFERIBLE' | 'COORDINADOR') => {
+      const existing = map.get(profile.id) ?? {
+        profile,
+        isReferible: false,
+        isCoordinador: false,
+      };
+      if (role === 'REFERIBLE') existing.isReferible = true;
+      if (role === 'COORDINADOR') existing.isCoordinador = true;
+      map.set(profile.id, existing);
+    };
+
+    for (const d of days) {
+      const g = guardiasByDate[d.iso];
+      for (const id of g?.referible_ids ?? []) {
+        const p = profilesById.get(id);
+        if (p) addRole(p, 'REFERIBLE');
+      }
+      const coords = resolveDayCoordinators(d.iso, g, entriesBySupDate, profilesById);
+      for (const c of coords) {
+        if (c.profile) addRole(c.profile, 'COORDINADOR');
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => a.profile.orden - b.profile.orden || a.profile.nombre.localeCompare(b.profile.nombre),
+    );
+  }, [days, guardiasByDate, entriesBySupDate, profilesById]);
 
   const allCompanyOptions = useMemo(() => {
     const set = new Set<string>(availableContratas.map((c) => c.trim().toUpperCase()));
@@ -857,25 +909,55 @@ export function SupervisorPlannerGrid({
                 </th>
                 {days.map((d) => {
                   const g = guardiasByDate[d.iso];
-                  const names = (g?.referible_ids ?? [])
-                    .map((id) => profilesById.get(id)?.nombre)
-                    .filter((n): n is string => Boolean(n));
+                  const refProfiles = (g?.referible_ids ?? [])
+                    .map((id) => profilesById.get(id))
+                    .filter((p): p is SupervisorProfile => Boolean(p));
+                  const primaryRef = refProfiles[0];
+                  const primaryDigits = primaryRef ? formatPhoneDigits(primaryRef.celular) : '';
                   const isSep = weekStartSet.has(d.iso);
+                  const tooltip =
+                    refProfiles.length > 0
+                      ? `Referible ${d.iso}: ${refProfiles
+                          .map((p) => (p.celular ? `${p.nombre} (${p.celular})` : p.nombre))
+                          .join(', ')}`
+                      : `Sin referible el ${d.iso}${editable ? ' (clic para asignar)' : ''}`;
+
+                  const inner = primaryRef ? (
+                    <div className="flex flex-col items-center justify-center leading-tight">
+                      <span className="truncate max-w-[78px]">{shortPersonName(primaryRef.nombre)}</span>
+                      {isCompactWeekView && primaryRef.celular && (
+                        <span className="text-[9px] font-semibold opacity-80 tabular-nums">
+                          {primaryRef.celular}
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    '—'
+                  );
+
                   return (
                     <td
                       key={d.iso}
                       onClick={() => editable && setEditingGuardiaDate(d.iso)}
-                      title={
-                        names.length > 0
-                          ? `Referible ${d.iso}: ${names.join(', ')}`
-                          : `Sin referible el ${d.iso}${editable ? ' (clic para asignar)' : ''}`
-                      }
-                      className={`px-1 py-1.5 text-center text-[10px] font-bold border-r truncate max-w-[54px] ${
+                      title={tooltip}
+                      className={`px-1 py-1.5 text-center text-[10px] font-bold border-r max-w-[82px] ${
                         isSep ? 'border-l-2 border-l-slate-400' : ''
                       } ${editable ? 'cursor-pointer hover:bg-blue-100' : ''}`}
                       style={{ borderColor: 'var(--pluz-border)', color: '#1E3A8A' }}
                     >
-                      {names.length > 0 ? shortPersonName(names[0]) : '—'}
+                      {!editable && primaryRef && primaryDigits ? (
+                        <a
+                          href={`https://wa.me/51${primaryDigits}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex flex-col items-center justify-center hover:underline"
+                          title={`Abrir chat de WhatsApp (${primaryRef.celular})`}
+                        >
+                          {inner}
+                        </a>
+                      ) : (
+                        inner
+                      )}
                     </td>
                   );
                 })}
@@ -912,9 +994,26 @@ export function SupervisorPlannerGrid({
                       resolved.companies.includes(activeTool.company);
                     const titleText = resolved.profile
                       ? resolved.companies.length > 0
-                        ? `Coordinación ${slotIndex + 1} (${d.iso}): ${resolved.profile.nombre} — ${resolved.companies.join(', ')}`
-                        : `Coordinación ${slotIndex + 1} (${d.iso}): ${resolved.profile.nombre}`
+                        ? `Coordinación ${slotIndex + 1} (${d.iso}): ${resolved.profile.nombre}${resolved.profile.celular ? ` (${resolved.profile.celular})` : ''} — ${resolved.companies.join(', ')}`
+                        : `Coordinación ${slotIndex + 1} (${d.iso}): ${resolved.profile.nombre}${resolved.profile.celular ? ` (${resolved.profile.celular})` : ''}`
                       : `Sin coordinador ${slotIndex + 1} el ${d.iso}${editable ? ' (clic para asignar)' : ''}`;
+                    const coordDigits = resolved.profile
+                      ? formatPhoneDigits(resolved.profile.celular)
+                      : '';
+                    const coordLabelContent = resolved.profile ? (
+                      <>
+                        <span className="truncate max-w-[78px]">
+                          {shortPersonName(resolved.profile.nombre)}
+                        </span>
+                        {isCompactWeekView && resolved.profile.celular && (
+                          <span className="text-[9px] font-semibold opacity-80 tabular-nums">
+                            {resolved.profile.celular}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      '—'
+                    );
 
                     return (
                       <td
@@ -952,9 +1051,19 @@ export function SupervisorPlannerGrid({
                         }}
                       >
                         <div className="flex flex-col items-center justify-center gap-0.5 leading-tight">
-                          <span className="truncate max-w-[52px]">
-                            {resolved.profile ? shortPersonName(resolved.profile.nombre) : '—'}
-                          </span>
+                          {!editable && resolved.profile && coordDigits ? (
+                            <a
+                              href={`https://wa.me/51${coordDigits}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex flex-col items-center justify-center leading-tight hover:underline"
+                              title={`Abrir chat de WhatsApp (${resolved.profile.celular})`}
+                            >
+                              {coordLabelContent}
+                            </a>
+                          ) : (
+                            coordLabelContent
+                          )}
                           {resolved.companies.length > 0 && (
                             <div
                               data-testid={`dots-COORD-${slotIndex}-${d.iso}`}
@@ -985,6 +1094,63 @@ export function SupervisorPlannerGrid({
           </table>
         </div>
       </div>
+
+      {/* Guardia Contacts Directory (Referible & Coordinación) in Read-only View */}
+      {!editable && guardiaContactsInRange.length > 0 && (
+        <div
+          className="rounded-xl border bg-white px-4 py-3 space-y-2"
+          style={{ borderColor: 'var(--pluz-border)' }}
+        >
+          <div className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--pluz-ink)' }}>
+            Contactos de Guardia (Referible y Coordinación)
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {guardiaContactsInRange.map(({ profile, isReferible, isCoordinador }) => {
+              const digits = formatPhoneDigits(profile.celular);
+              const roleLabel =
+                isReferible && isCoordinador
+                  ? 'Ref / Coord'
+                  : isReferible
+                    ? 'Referible'
+                    : 'Coordinación';
+              return (
+                <div
+                  key={profile.id}
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border bg-slate-50 text-xs"
+                  style={{ borderColor: 'var(--pluz-border)' }}
+                >
+                  <span
+                    className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase"
+                    style={{
+                      backgroundColor: isReferible ? '#DBEAFE' : '#DCFCE7',
+                      color: isReferible ? '#1E3A8A' : '#166534',
+                    }}
+                  >
+                    {roleLabel}
+                  </span>
+                  <span className="font-bold" style={{ color: 'var(--pluz-ink)' }}>
+                    {profile.nombre}
+                  </span>
+                  {digits ? (
+                    <a
+                      href={`https://wa.me/51${digits}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-bold text-emerald-700 hover:underline tabular-nums"
+                      title={`Abrir chat de WhatsApp (${profile.celular})`}
+                    >
+                      <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{profile.celular}</span>
+                    </a>
+                  ) : (
+                    <span className="text-slate-400">Sin cel.</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Validation Summary (only in PLANNER mode) */}
       {editable && (

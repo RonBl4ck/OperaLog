@@ -179,13 +179,27 @@ export function SupervisorDayCard({
         <table className="w-full text-sm border-collapse">
           <thead>
             <tr style={{ backgroundColor: '#2B4D9B', color: '#FFFFFF' }}>
-              <th className="px-4 py-2.5 text-left font-bold text-xs tracking-wider uppercase w-[34%]">
+              <th
+                className={`px-4 py-2.5 text-left font-bold text-xs tracking-wider uppercase ${
+                  isAdmin ? 'w-[34%]' : 'w-[42%]'
+                }`}
+              >
                 {getInspectorColumnLabel(grupo)}
               </th>
-              <th className="px-4 py-2.5 text-center font-bold text-xs tracking-wider uppercase w-[42%]">
-                EMPRESAS
-              </th>
-              <th className="px-4 py-2.5 text-right font-bold text-xs tracking-wider uppercase w-[24%]">
+              {isAdmin ? (
+                <th className="px-4 py-2.5 text-center font-bold text-xs tracking-wider uppercase w-[42%]">
+                  EMPRESAS
+                </th>
+              ) : (
+                <th className="px-4 py-2.5 text-center font-bold text-xs tracking-wider uppercase w-[30%]">
+                  HORARIO
+                </th>
+              )}
+              <th
+                className={`px-4 py-2.5 text-right font-bold text-xs tracking-wider uppercase ${
+                  isAdmin ? 'w-[24%]' : 'w-[28%]'
+                }`}
+              >
                 CONTACTO
               </th>
             </tr>
@@ -234,36 +248,42 @@ export function SupervisorDayCard({
                         )}
                       </div>
                     </td>
-                    <td className="px-4 py-3 text-center">
-                      {getVisibleCompanies(row.companies).length === 0 ? (
-                        <span className="text-xs text-slate-400">General</span>
-                      ) : (
-                        <div className="inline-flex flex-wrap items-center justify-center gap-1.5">
-                          {getVisibleCompanies(row.companies).map((emp) => {
-                            const empHit =
-                              normalizedHighlight.length > 0 &&
-                              emp.trim().toUpperCase() === normalizedHighlight;
-                            return (
-                              <span
-                                key={emp}
-                                className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-bold border"
-                                style={{
-                                  backgroundColor: empHit
-                                    ? 'var(--pluz-primary)'
-                                    : '#F1F5F9',
-                                  color: empHit ? '#FFFFFF' : '#1E293B',
-                                  borderColor: empHit
-                                    ? 'var(--pluz-primary)'
-                                    : '#CBD5E1',
-                                }}
-                              >
-                                {emp}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </td>
+                    {isAdmin ? (
+                      <td className="px-4 py-3 text-center">
+                        {getVisibleCompanies(row.companies).length === 0 ? (
+                          <span className="text-xs text-slate-400">General</span>
+                        ) : (
+                          <div className="inline-flex flex-wrap items-center justify-center gap-1.5">
+                            {getVisibleCompanies(row.companies).map((emp) => {
+                              const empHit =
+                                normalizedHighlight.length > 0 &&
+                                emp.trim().toUpperCase() === normalizedHighlight;
+                              return (
+                                <span
+                                  key={emp}
+                                  className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-bold border"
+                                  style={{
+                                    backgroundColor: empHit
+                                      ? 'var(--pluz-primary)'
+                                      : '#F1F5F9',
+                                    color: empHit ? '#FFFFFF' : '#1E293B',
+                                    borderColor: empHit
+                                      ? 'var(--pluz-primary)'
+                                      : '#CBD5E1',
+                                  }}
+                                >
+                                  {emp}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </td>
+                    ) : (
+                      <td className="px-4 py-3 text-center font-medium text-slate-700">
+                        {hoursLabel}
+                      </td>
+                    )}
                     <td className="px-4 py-3 text-right">{renderContactCell(row.phone)}</td>
                   </tr>
                 );
@@ -369,16 +389,30 @@ export function SupervisorDayCard({
             <table className="w-full text-sm border-collapse">
               <thead>
                 <tr style={{ backgroundColor: '#2B4D9B', color: '#FFFFFF' }}>
-                  <th className="px-4 py-2.5 text-left font-bold text-xs tracking-wider uppercase w-[30%]">
+                  <th
+                    className={`px-4 py-2.5 text-left font-bold text-xs tracking-wider uppercase ${
+                      isAdmin ? 'w-[30%]' : 'w-[42%]'
+                    }`}
+                  >
                     COORDINACIÓN
                   </th>
-                  <th className="px-4 py-2.5 text-center font-bold text-xs tracking-wider uppercase w-[28%]">
-                    EMPRESAS
-                  </th>
-                  <th className="px-4 py-2.5 text-center font-bold text-xs tracking-wider uppercase w-[18%]">
+                  {isAdmin && (
+                    <th className="px-4 py-2.5 text-center font-bold text-xs tracking-wider uppercase w-[28%]">
+                      EMPRESAS
+                    </th>
+                  )}
+                  <th
+                    className={`px-4 py-2.5 text-center font-bold text-xs tracking-wider uppercase ${
+                      isAdmin ? 'w-[18%]' : 'w-[30%]'
+                    }`}
+                  >
                     HORARIO
                   </th>
-                  <th className="px-4 py-2.5 text-right font-bold text-xs tracking-wider uppercase w-[24%]">
+                  <th
+                    className={`px-4 py-2.5 text-right font-bold text-xs tracking-wider uppercase ${
+                      isAdmin ? 'w-[24%]' : 'w-[28%]'
+                    }`}
+                  >
                     CONTACTO
                   </th>
                 </tr>
@@ -386,7 +420,10 @@ export function SupervisorDayCard({
               <tbody>
                 {visibleCoordinators.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="px-4 py-3.5 text-center text-xs text-slate-400">
+                    <td
+                      colSpan={isAdmin ? 4 : 3}
+                      className="px-4 py-3.5 text-center text-xs text-slate-400"
+                    >
                       {isContrataScoped
                         ? 'Sin coordinación asignada para tu contrata hoy.'
                         : 'Sin coordinación asignada para hoy.'}
@@ -412,36 +449,38 @@ export function SupervisorDayCard({
                         <td className="px-4 py-3 font-semibold" style={{ color: 'var(--pluz-ink)' }}>
                           {coord.name}
                         </td>
-                        <td className="px-4 py-3 text-center">
-                          {shownCompanies.length === 0 ? (
-                            <span className="text-xs text-slate-400">General</span>
-                          ) : (
-                            <div className="inline-flex flex-wrap items-center justify-center gap-1.5">
-                              {shownCompanies.map((emp) => {
-                                const empHit =
-                                  normalizedHighlight.length > 0 &&
-                                  emp.trim().toUpperCase() === normalizedHighlight;
-                                return (
-                                  <span
-                                    key={emp}
-                                    className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-bold border"
-                                    style={{
-                                      backgroundColor: empHit
-                                        ? 'var(--pluz-primary)'
-                                        : '#F1F5F9',
-                                      color: empHit ? '#FFFFFF' : '#1E293B',
-                                      borderColor: empHit
-                                        ? 'var(--pluz-primary)'
-                                        : '#CBD5E1',
-                                    }}
-                                  >
-                                    {emp}
-                                  </span>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </td>
+                        {isAdmin && (
+                          <td className="px-4 py-3 text-center">
+                            {shownCompanies.length === 0 ? (
+                              <span className="text-xs text-slate-400">General</span>
+                            ) : (
+                              <div className="inline-flex flex-wrap items-center justify-center gap-1.5">
+                                {shownCompanies.map((emp) => {
+                                  const empHit =
+                                    normalizedHighlight.length > 0 &&
+                                    emp.trim().toUpperCase() === normalizedHighlight;
+                                  return (
+                                    <span
+                                      key={emp}
+                                      className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-bold border"
+                                      style={{
+                                        backgroundColor: empHit
+                                          ? 'var(--pluz-primary)'
+                                          : '#F1F5F9',
+                                        color: empHit ? '#FFFFFF' : '#1E293B',
+                                        borderColor: empHit
+                                          ? 'var(--pluz-primary)'
+                                          : '#CBD5E1',
+                                      }}
+                                    >
+                                      {emp}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </td>
+                        )}
                         <td className="px-4 py-3 text-center font-medium text-slate-700">
                           {guardia.coordinacion_horario}
                         </td>

@@ -4,6 +4,7 @@ import { SupervisorPlannerGrid } from './SupervisorPlannerGrid';
 import { buildCustomWeekSegments } from '../../utils/supervisorSchedule';
 import {
   COORD_SLOT_1_ID,
+  createEmptyDayGuardia,
   makeEntryKey,
   type ShiftCode,
   type SupervisorProfile,
@@ -203,11 +204,11 @@ describe('SupervisorPlannerGrid', () => {
     expect(onChangeEntryCompanies).toHaveBeenCalledWith(COORD_SLOT_1_ID, '2026-11-02', ['ALFACO']);
   });
 
-  it('hides unassigned inspectors and hides Morning-only inspectors from Afternoon in read-only mode', () => {
+  it('hides unassigned inspectors and shows Referible/Coordinator/Inspector WhatsApp phones in read-only mode', () => {
     const { days, weeks } = buildCustomWeekSegments('2026-11-02', '2026-11-03');
     const onChangeShift = vi.fn();
 
-    render(
+    const { container } = render(
       <SupervisorPlannerGrid
         grupo="BT"
         days={days}
@@ -215,8 +216,15 @@ describe('SupervisorPlannerGrid', () => {
         profiles={PROFILES}
         entriesBySupDate={{
           [makeEntryKey('sup-anthony', '2026-11-02')]: { shift: 'PE27' },
+          [makeEntryKey(COORD_SLOT_1_ID, '2026-11-02')]: { shift: 'sup-jose' as ShiftCode },
         }}
-        guardiasByDate={{}}
+        guardiasByDate={{
+          '2026-11-02': {
+            ...createEmptyDayGuardia('2026-11-02', 'BT'),
+            referible_ids: ['sup-jose'],
+            coordinacion_ids: ['sup-jose'],
+          },
+        }}
         availableContratas={['ALFACO']}
         editable={false}
         onChangeShift={onChangeShift}
@@ -229,6 +237,14 @@ describe('SupervisorPlannerGrid', () => {
     expect(screen.queryByText(/Pincel activo:/i)).toBeNull();
     expect(screen.queryByText(/Validación de cobertura y descansos/i)).toBeNull();
     expect(screen.getByText(/Contratas:/i)).toBeTruthy();
+
+    // Referible/Coordinator/Inspector phones and Guardia Contacts directory are rendered with WhatsApp links
+    expect(screen.getByText(/Contactos de Guardia \(Referible y Coordinación\)/i)).toBeTruthy();
+    expect(screen.getAllByText('949026969').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('938181449')).toBeTruthy();
+    expect(container.querySelectorAll('a[href^="tel:"]')).toHaveLength(0);
+    expect(container.querySelectorAll('a[href="https://wa.me/51949026969"]').length).toBeGreaterThanOrEqual(2);
+    expect(container.querySelectorAll('a[href="https://wa.me/51938181449"]').length).toBeGreaterThanOrEqual(1);
 
     // Anthony only worked Morning -> shown in Morning, hidden in Afternoon
     expect(screen.getByTestId('cell-MORNING-sup-anthony-2026-11-02')).toBeTruthy();
