@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyBlockShiftClick,
+  applyCompanyBrushToCoordSlot,
   applyCompanyBrushToEntry,
   buildCustomWeekSegments,
   buildFourWeekRange,
@@ -67,14 +68,17 @@ describe('supervisorSchedule morning/afternoon mutual exclusion', () => {
     expect(clickRes.rejectedReason).toBeTruthy();
   });
 
-  it('allows setting PE27 on morning, PE28 on afternoon, and reflects FDSO/VAC on both blocks', () => {
+  it('allows setting PE27 on morning, PE28 on afternoon, and reflects FDSO/VAC/COMP on both blocks', () => {
     expect(applyBlockShiftClick('', 'MORNING', 'WORK').next).toBe('PE27');
     expect(applyBlockShiftClick('', 'AFTERNOON', 'WORK').next).toBe('PE28');
     expect(applyBlockShiftClick('PE27', 'MORNING', '').next).toBe('');
+    expect(applyBlockShiftClick('', 'MORNING', 'COMP').next).toBe('COMP');
     expect(getBlockCellState('FDSO', 'MORNING').mark).toBe('F');
     expect(getBlockCellState('FDSO', 'AFTERNOON').mark).toBe('F');
     expect(getBlockCellState('VAC', 'MORNING').mark).toBe('V');
     expect(getBlockCellState('VAC', 'AFTERNOON').mark).toBe('V');
+    expect(getBlockCellState('COMP', 'MORNING').mark).toBe('C');
+    expect(getBlockCellState('COMP', 'AFTERNOON').mark).toBe('C');
   });
 });
 
@@ -204,5 +208,22 @@ describe('contrata color palette & per-day brush helpers', () => {
       'clear',
     );
     expect(clearAll).toEqual({ nextCompanies: [], changed: true });
+  });
+
+  it('assigns and clears contratas on coordinator slots and rejects unassigned slot', () => {
+    const emptyCoord = applyCompanyBrushToCoordSlot(undefined, '', 'ALFACO', 'add');
+    expect(emptyCoord.changed).toBe(false);
+    expect(emptyCoord.rejectedReason).toBeTruthy();
+
+    const added = applyCompanyBrushToCoordSlot(undefined, 'sup-jose', 'ALFACO', 'add');
+    expect(added).toEqual({ nextCompanies: ['ALFACO'], changed: true });
+
+    const cleared = applyCompanyBrushToCoordSlot(
+      { shift: 'sup-jose' as never, empresas: ['ALFACO'] },
+      'sup-jose',
+      null,
+      'clear',
+    );
+    expect(cleared).toEqual({ nextCompanies: [], changed: true });
   });
 });

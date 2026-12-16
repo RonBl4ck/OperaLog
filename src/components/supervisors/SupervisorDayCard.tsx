@@ -1,4 +1,4 @@
-import { Copy, Phone, MessageCircle, Zap, ShieldCheck, Clock, Sun, Moon } from 'lucide-react';
+import { Copy, MessageCircle, Zap, ShieldCheck, Clock, Sun, Moon } from 'lucide-react';
 import { getGroupLabel, type OperalogGroup } from '../../types/operalog';
 import {
   makeEntryKey,
@@ -6,7 +6,7 @@ import {
   type SupervisorDayEntry,
   type SupervisorProfile,
 } from '../../types/supervisors';
-import { formatLongSpanishDate } from '../../utils/supervisorSchedule';
+import { formatLongSpanishDate, resolveDayCoordinators } from '../../utils/supervisorSchedule';
 
 export interface SupervisorDayCardProps {
   fecha: string;
@@ -57,9 +57,14 @@ export function SupervisorDayCard({
     .map((id) => profilesById.get(id))
     .filter((p): p is SupervisorProfile => Boolean(p));
 
-  const coordinadores = guardia.coordinacion_ids
-    .map((id) => profilesById.get(id))
-    .filter((p): p is SupervisorProfile => Boolean(p));
+  const resolvedCoordinators = resolveDayCoordinators(fecha, guardia, entriesBySupDate, profilesById)
+    .filter((c): c is typeof c & { profile: SupervisorProfile } => Boolean(c.profile))
+    .map((c) => ({
+      id: `${c.slotId}-${c.profile.id}`,
+      name: c.profile.nombre,
+      companies: c.companies,
+      phone: c.profile.celular,
+    }));
 
   const activeInspectors = profiles
     .filter((p) => p.activo && p.roles.includes('INSPECTOR'))
@@ -77,21 +82,40 @@ export function SupervisorDayCard({
     };
   };
 
-  const morningRows = activeInspectors
-    .map(resolveRow)
-    .filter((r) => r.shift === 'PE27' || r.shift === 'PE21');
-
-  const afternoonRows = activeInspectors
-    .map(resolveRow)
-    .filter((r) => r.shift === 'PE28');
-
-  const offRows = activeInspectors
-    .map(resolveRow)
-    .filter((r) => r.shift === 'FDSO' || r.shift === 'VAC');
-
   const matchesHighlight = (companies: string[]) =>
     normalizedHighlight.length > 0 &&
     companies.some((c) => c.trim().toUpperCase() === normalizedHighlight);
+
+  const isContrataScoped = !isAdmin && normalizedHighlight.length > 0;
+
+  const visibleCoordinators = isContrataScoped
+    ? resolvedCoordinators.filter((c) => matchesHighlight(c.companies))
+    : resolvedCoordinators;
+
+  const allMorningRows = activeInspectors
+    .map(resolveRow)
+    .filter((r) => r.shift === 'PE27' || r.shift === 'PE21');
+
+  const allAfternoonRows = activeInspectors
+    .map(resolveRow)
+    .filter((r) => r.shift === 'PE28');
+
+  const morningRows = isContrataScoped
+    ? allMorningRows.filter((r) => matchesHighlight(r.companies))
+    : allMorningRows;
+
+  const afternoonRows = isContrataScoped
+    ? allAfternoonRows.filter((r) => matchesHighlight(r.companies))
+    : allAfternoonRows;
+
+  const offRows = activeInspectors
+    .map(resolveRow)
+    .filter((r) => r.shift === 'FDSO' || r.shift === 'VAC' || r.shift === 'COMP');
+
+  const getVisibleCompanies = (companies: string[]) =>
+    isContrataScoped
+      ? companies.filter((c) => c.trim().toUpperCase() === normalizedHighlight)
+      : companies;
 
   const renderContactCell = (phone: string) => {
     const digits = formatPhoneDigits(phone);
@@ -99,30 +123,27 @@ export function SupervisorDayCard({
       return <span className="text-xs text-slate-400">Sin contacto</span>;
     }
     return (
-      <div className="inline-flex items-center justify-end gap-2">
-        <a
-          href={`tel:${digits}`}
-          className="font-bold text-sm tabular-nums hover:underline"
-          style={{ color: '#1E3A8A' }}
-          title="Llamar"
-        >
+      <a
+        href={`https://wa.me/51${digits}`}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="inline-flex items-center justify-end gap-2 group"
+        title={`Abrir chat de WhatsApp (${phone})`}
+        aria-label={`WhatsApp ${phone}`}
+      >
+        <span className="font-bold text-sm tabular-nums group-hover:underline" style={{ color: '#1E3A8A' }}>
           {phone}
-        </a>
-        <a
-          href={`https://wa.me/51${digits}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center justify-center w-6 h-6 rounded-full border transition-colors hover:bg-emerald-50"
+        </span>
+        <span
+          className="inline-flex items-center justify-center w-6 h-6 rounded-full border transition-colors group-hover:bg-emerald-50"
           style={{
             borderColor: 'rgba(108, 171, 94, 0.45)',
             color: '#15803D',
           }}
-          title={`Abrir WhatsApp de ${phone}`}
-          aria-label={`WhatsApp ${phone}`}
         >
           <MessageCircle className="w-3.5 h-3.5" />
-        </a>
-      </div>
+        </span>
+      </a>
     );
   };
 
@@ -214,11 +235,11 @@ export function SupervisorDayCard({
                       </div>
                     </td>
                     <td className="px-4 py-3 text-center">
-                      {row.companies.length === 0 ? (
+                      {getVisibleCompanies(row.companies).length === 0 ? (
                         <span className="text-xs text-slate-400">General</span>
                       ) : (
                         <div className="inline-flex flex-wrap items-center justify-center gap-1.5">
-                          {row.companies.map((emp) => {
+                          {getVisibleCompanies(row.companies).map((emp) => {
                             const empHit =
                               normalizedHighlight.length > 0 &&
                               emp.trim().toUpperCase() === normalizedHighlight;
@@ -348,43 +369,86 @@ export function SupervisorDayCard({
             <table className="w-full text-sm border-collapse">
               <thead>
                 <tr style={{ backgroundColor: '#2B4D9B', color: '#FFFFFF' }}>
-                  <th className="px-4 py-2.5 text-left font-bold text-xs tracking-wider uppercase w-[42%]">
+                  <th className="px-4 py-2.5 text-left font-bold text-xs tracking-wider uppercase w-[30%]">
                     COORDINACIÓN
                   </th>
-                  <th className="px-4 py-2.5 text-center font-bold text-xs tracking-wider uppercase w-[30%]">
+                  <th className="px-4 py-2.5 text-center font-bold text-xs tracking-wider uppercase w-[28%]">
+                    EMPRESAS
+                  </th>
+                  <th className="px-4 py-2.5 text-center font-bold text-xs tracking-wider uppercase w-[18%]">
                     HORARIO
                   </th>
-                  <th className="px-4 py-2.5 text-right font-bold text-xs tracking-wider uppercase w-[28%]">
+                  <th className="px-4 py-2.5 text-right font-bold text-xs tracking-wider uppercase w-[24%]">
                     CONTACTO
                   </th>
                 </tr>
               </thead>
               <tbody>
-                {coordinadores.length === 0 ? (
+                {visibleCoordinators.length === 0 ? (
                   <tr>
-                    <td colSpan={3} className="px-4 py-3.5 text-center text-xs text-slate-400">
-                      Sin coordinación asignada para hoy.
+                    <td colSpan={4} className="px-4 py-3.5 text-center text-xs text-slate-400">
+                      {isContrataScoped
+                        ? 'Sin coordinación asignada para tu contrata hoy.'
+                        : 'Sin coordinación asignada para hoy.'}
                     </td>
                   </tr>
                 ) : (
-                  coordinadores.map((p, idx) => (
-                    <tr
-                      key={p.id}
-                      className="border-t"
-                      style={{
-                        borderColor: 'var(--pluz-border)',
-                        backgroundColor: idx % 2 === 1 ? '#F8FAFC' : '#FFFFFF',
-                      }}
-                    >
-                      <td className="px-4 py-3 font-semibold" style={{ color: 'var(--pluz-ink)' }}>
-                        {p.nombre}
-                      </td>
-                      <td className="px-4 py-3 text-center font-medium text-slate-700">
-                        {guardia.coordinacion_horario}
-                      </td>
-                      <td className="px-4 py-3 text-right">{renderContactCell(p.celular)}</td>
-                    </tr>
-                  ))
+                  visibleCoordinators.map((coord, idx) => {
+                    const isMine = matchesHighlight(coord.companies);
+                    const shownCompanies = getVisibleCompanies(coord.companies);
+                    return (
+                      <tr
+                        key={coord.id}
+                        className="border-t"
+                        style={{
+                          borderColor: 'var(--pluz-border)',
+                          backgroundColor: isMine
+                            ? 'rgba(108, 171, 94, 0.12)'
+                            : idx % 2 === 1
+                              ? '#F8FAFC'
+                              : '#FFFFFF',
+                        }}
+                      >
+                        <td className="px-4 py-3 font-semibold" style={{ color: 'var(--pluz-ink)' }}>
+                          {coord.name}
+                        </td>
+                        <td className="px-4 py-3 text-center">
+                          {shownCompanies.length === 0 ? (
+                            <span className="text-xs text-slate-400">General</span>
+                          ) : (
+                            <div className="inline-flex flex-wrap items-center justify-center gap-1.5">
+                              {shownCompanies.map((emp) => {
+                                const empHit =
+                                  normalizedHighlight.length > 0 &&
+                                  emp.trim().toUpperCase() === normalizedHighlight;
+                                return (
+                                  <span
+                                    key={emp}
+                                    className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-bold border"
+                                    style={{
+                                      backgroundColor: empHit
+                                        ? 'var(--pluz-primary)'
+                                        : '#F1F5F9',
+                                      color: empHit ? '#FFFFFF' : '#1E293B',
+                                      borderColor: empHit
+                                        ? 'var(--pluz-primary)'
+                                        : '#CBD5E1',
+                                    }}
+                                  >
+                                    {emp}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-center font-medium text-slate-700">
+                          {guardia.coordinacion_horario}
+                        </td>
+                        <td className="px-4 py-3 text-right">{renderContactCell(coord.phone)}</td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -419,9 +483,17 @@ export function SupervisorDayCard({
               <div className="text-xs" style={{ color: 'var(--pluz-muted)' }}>
                 {offRows.length > 0 ? (
                   <span>
-                    <strong className="text-slate-700">Franco / Vacaciones hoy:</strong>{' '}
+                    <strong className="text-slate-700">Franco / Vacaciones / Compensatorio hoy:</strong>{' '}
                     {offRows
-                      .map((r) => `${r.name} (${r.shift === 'VAC' ? 'Vacaciones' : 'Franco'})`)
+                      .map((r) => {
+                        const lbl =
+                          r.shift === 'VAC'
+                            ? 'Vacaciones'
+                            : r.shift === 'COMP'
+                              ? 'Compensatorio'
+                              : 'Franco';
+                        return `${r.name} (${lbl})`;
+                      })
                       .join(' · ')}
                   </span>
                 ) : (
@@ -448,8 +520,8 @@ export function SupervisorDayCard({
 
           {!isAdmin && (
             <div className="flex items-center justify-center gap-1.5 text-[11px] pt-1" style={{ color: 'var(--pluz-muted)' }}>
-              <Phone className="w-3 h-3" />
-              <span>Haz clic en el número para llamar o en el ícono verde para escribir por WhatsApp.</span>
+              <MessageCircle className="w-3 h-3" style={{ color: '#15803D' }} />
+              <span>Haz clic en el número o en el ícono verde para abrir el chat de WhatsApp.</span>
             </div>
           )}
         </div>

@@ -1,4 +1,5 @@
 import {
+  COORD_SLOT_IDS,
   makeEntryKey,
   type DayGuardia,
   type PlannerBrush,
@@ -17,12 +18,16 @@ const DAY_NAMES: ScheduleDay['dow'][] = ['DO', 'LU', 'MA', 'MI', 'JU', 'VI', 'SA
 export const CONTRATA_COLOR_MAP: Record<string, string> = {
   ALFACO: '#EF4444',
   COBRA: '#2563EB',
-  DOMINION: '#16A34A',
-  LARI: '#9333EA',
-  PA: '#F97316',
-  ALFA: '#DC2626',
+  INMEL: '#16A34A',
+  LARI: '#F59E0B',
+  DOMINION: '#9333EA',
+  PA: '#06B6D4',
+  'ALFACO AP': '#EF4444',
+  'COBRA AP': '#2563EB',
+  'LARI AP': '#16A34A',
+  LUMINA: '#F59E0B',
+  ALFA: '#E11D48',
   BETA: '#0891B2',
-  LUMINA: '#D97706',
 };
 
 export const CONTRATA_FALLBACK_PALETTE: string[] = [
@@ -214,9 +219,10 @@ export function buildCustomWeekSegments(
 export function getBlockCellState(
   shift: ShiftCode,
   block: ShiftBlock,
-): { mark: '' | 'T' | 'F' | 'V'; blocked: boolean; reason?: string } {
+): { mark: '' | 'T' | 'F' | 'V' | 'C'; blocked: boolean; reason?: string } {
   if (shift === 'FDSO') return { mark: 'F', blocked: false };
   if (shift === 'VAC') return { mark: 'V', blocked: false };
+  if (shift === 'COMP') return { mark: 'C', blocked: false };
 
   if (block === 'MORNING') {
     if (shift === 'PE27' || shift === 'PE21') return { mark: 'T', blocked: false };
@@ -259,10 +265,69 @@ export function applyBlockShiftClick(
   if (brush === '') return { next: '' };
   if (brush === 'FDSO') return { next: 'FDSO' };
   if (brush === 'VAC') return { next: 'VAC' };
+  if (brush === 'COMP') return { next: 'COMP' };
 
   // brush === 'WORK'
   const target: ShiftCode = block === 'MORNING' ? 'PE27' : 'PE28';
   return { next: target };
+}
+
+export interface ResolvedDayCoordinator {
+  slotIndex: 0 | 1;
+  slotId: string;
+  id: string;
+  profile?: SupervisorProfile;
+  companies: string[];
+}
+
+export function resolveDayCoordinators(
+  dateIso: string,
+  guardia: DayGuardia | undefined,
+  entriesBySupDate: Record<string, SupervisorDayEntry>,
+  profilesById: Map<string, SupervisorProfile>,
+): ResolvedDayCoordinator[] {
+  return ([0, 1] as const).map((slotIndex) => {
+    const slotId = COORD_SLOT_IDS[slotIndex];
+    const slotEntry = entriesBySupDate[makeEntryKey(slotId, dateIso)];
+    const coordId = (slotEntry?.shift || guardia?.coordinacion_ids[slotIndex] || '').trim();
+    const profile = coordId ? profilesById.get(coordId) : undefined;
+    const companies = slotEntry?.empresas ?? [];
+    return {
+      slotIndex,
+      slotId,
+      id: coordId,
+      profile,
+      companies,
+    };
+  });
+}
+
+export function applyCompanyBrushToCoordSlot(
+  entry: SupervisorDayEntry | undefined,
+  coordId: string,
+  company: string | null,
+  mode: 'add' | 'remove' | 'clear',
+): { nextCompanies: string[]; changed: boolean; rejectedReason?: string } {
+  const cur = entry?.empresas ?? [];
+  if (!coordId) {
+    return {
+      nextCompanies: cur,
+      changed: false,
+      rejectedReason: 'Asigna primero un coordinador antes de marcar una contrata.',
+    };
+  }
+  if (mode === 'clear') {
+    return { nextCompanies: [], changed: cur.length > 0 };
+  }
+  if (mode === 'add' && company) {
+    if (cur.includes(company)) return { nextCompanies: cur, changed: false };
+    return { nextCompanies: [...cur, company], changed: true };
+  }
+  if (mode === 'remove' && company) {
+    if (!cur.includes(company)) return { nextCompanies: cur, changed: false };
+    return { nextCompanies: cur.filter((c) => c !== company), changed: true };
+  }
+  return { nextCompanies: cur, changed: false };
 }
 
 export function applyCompanyBrushToEntry(
@@ -393,6 +458,7 @@ export function formatDayGuardiaForWhatsApp(
   morningRows: Array<{ name: string; companies: string[]; phone: string }>,
   afternoonRows: Array<{ name: string; companies: string[]; phone: string }>,
   profilesById: Record<string, SupervisorProfile>,
+  coordinacionRows?: Array<{ name: string; companies: string[]; phone: string }>,
 ): string {
   const lines: string[] = [];
   lines.push(`*PLUZ — ${groupLabel}*`);
@@ -411,7 +477,12 @@ export function formatDayGuardiaForWhatsApp(
 
   lines.push('');
   lines.push(`*COORDINACIÓN (${guardia.coordinacion_horario})*`);
-  if (guardia.coordinacion_ids.length === 0) {
+  if (coordinacionRows && coordinacionRows.length > 0) {
+    for (const row of coordinacionRows) {
+      const emps = row.companies.length > 0 ? ` (${row.companies.join(' / ')})` : '';
+      lines.push(`• ${row.name}${emps} — ${row.phone || 'Sin teléfono'}`);
+    }
+  } else if (guardia.coordinacion_ids.length === 0) {
     lines.push('• Sin asignar');
   } else {
     for (const id of guardia.coordinacion_ids) {

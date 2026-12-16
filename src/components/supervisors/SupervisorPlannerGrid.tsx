@@ -3,16 +3,20 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
   Eraser,
   Lock,
   Moon,
   Pencil,
+  Search,
   Sun,
   Users,
   X,
 } from 'lucide-react';
 import {
+  COORD_SLOT_IDS,
   createEmptyDayGuardia,
+  DEFAULT_COORDINACION_HORARIO,
   makeEntryKey,
   type ActivePlannerTool,
   type DayGuardia,
@@ -26,10 +30,12 @@ import {
 } from '../../types/supervisors';
 import {
   applyBlockShiftClick,
+  applyCompanyBrushToCoordSlot,
   applyCompanyBrushToEntry,
   formatLongSpanishDate,
   getBlockCellState,
   getContrataColor,
+  resolveDayCoordinators,
   validateSupervisorSchedule,
 } from '../../utils/supervisorSchedule';
 
@@ -44,6 +50,13 @@ export interface SupervisorPlannerGridProps {
   editable: boolean;
   onChangeShift: (supId: string, dateIso: string, nextShift: ShiftCode) => void;
   onChangeEntryCompanies: (supId: string, dateIso: string, nextCompanies: string[]) => void;
+  onChangeCoordSlot?: (slotIndex: 0 | 1, dateIso: string, coordId: string) => void;
+  onApplyCoordSlotToWeek?: (
+    slotIndex: 0 | 1,
+    weekDays: ScheduleDay[],
+    coordId: string,
+    horario: string,
+  ) => void;
   onChangeDayGuardia: (dateIso: string, patch: Partial<DayGuardia>) => void;
   onApplyGuardiaToWeek?: (weekDays: ScheduleDay[], source: DayGuardia) => void;
   onEditProfile: (profile: SupervisorProfile) => void;
@@ -54,6 +67,7 @@ const BRUSHES: { id: PlannerBrush; label: string; short: string; swatch: string 
   { id: 'WORK', label: 'Turno (T)', short: 'T', swatch: '#93C5FD' },
   { id: 'FDSO', label: 'Franco (F)', short: 'F', swatch: '#86EFAC' },
   { id: 'VAC', label: 'Vacaciones (V)', short: 'V', swatch: '#FDE047' },
+  { id: 'COMP', label: 'Compensatorio (C)', short: 'C', swatch: '#FDBA74' },
   { id: '', label: 'Borrador', short: '—', swatch: '#E2E8F0' },
 ];
 
@@ -74,6 +88,8 @@ export function SupervisorPlannerGrid({
   editable,
   onChangeShift,
   onChangeEntryCompanies,
+  onChangeCoordSlot,
+  onApplyCoordSlotToWeek,
   onChangeDayGuardia,
   onApplyGuardiaToWeek,
   onEditProfile,
@@ -86,12 +102,30 @@ export function SupervisorPlannerGrid({
   const [isPainting, setIsPainting] = useState(false);
   const companyDragModeRef = useRef<'add' | 'remove'>('add');
   const [editingGuardiaDate, setEditingGuardiaDate] = useState<string | null>(null);
+  const [editingCoordSlot, setEditingCoordSlot] = useState<{
+    slotIndex: 0 | 1;
+    dateIso: string;
+  } | null>(null);
+  const [inspectorDropdownOpen, setInspectorDropdownOpen] = useState(false);
+  const [inspectorSearch, setInspectorSearch] = useState('');
+  const dropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const stopPainting = () => setIsPainting(false);
     window.addEventListener('mouseup', stopPainting);
     return () => window.removeEventListener('mouseup', stopPainting);
   }, []);
+
+  useEffect(() => {
+    if (!inspectorDropdownOpen) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setInspectorDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [inspectorDropdownOpen]);
 
   const activeProfiles = useMemo(
     () =>
@@ -105,6 +139,70 @@ export function SupervisorPlannerGrid({
     () => activeProfiles.filter((p) => p.roles.includes('INSPECTOR')),
     [activeProfiles],
   );
+
+  const assignedInspectorIdsInRange = useMemo(() => {
+    const set = new Set<string>();
+    for (const sup of inspectors) {
+      if (days.some((d) => (entriesBySupDate[makeEntryKey(sup.id, d.iso)]?.shift ?? '') !== '')) {
+        set.add(sup.id);
+      }
+    }
+    return set;
+  }, [inspectors, days, entriesBySupDate]);
+
+  const rangeKey = `${grupo}|${days[0]?.iso ?? ''}|${days[days.length - 1]?.iso ?? ''}`;
+  const [selectedInspectorIds, setSelectedInspectorIds] = useState<Set<string>>(
+    () => new Set(assignedInspectorIdsInRange),
+  );
+  const lastRangeKeyRef = useRef(rangeKey);
+  const prevInspectorIdsRef = useRef<Set<string>>(new Set(inspectors.map((i) => i.id)));
+
+  useEffect(() => {
+    if (lastRangeKeyRef.current !== rangeKey) {
+      lastRangeKeyRef.current = rangeKey;
+      setSelectedInspectorIds(new Set(assignedInspectorIdsInRange));
+      prevInspectorIdsRef.current = new Set(inspectors.map((i) => i.id));
+      return;
+    }
+    // Auto-select any newly created inspector profile while editing
+    const prevSet = prevInspectorIdsRef.current;
+    const newlyAdded = inspectors.filter((i) => !prevSet.has(i.id)).map((i) => i.id);
+    prevInspectorIdsRef.current = new Set(inspectors.map((i) => i.id));
+    if (newlyAdded.length > 0) {
+      setSelectedInspectorIds((prev) => {
+        const next = new Set(prev);
+        newlyAdded.forEach((id) => next.add(id));
+        return next;
+      });
+    }
+  }, [rangeKey, assignedInspectorIdsInRange, inspectors]);
+
+  const visibleInspectorsInEditor = useMemo(
+    () =>
+      inspectors.filter(
+        (sup) => selectedInspectorIds.has(sup.id) || assignedInspectorIdsInRange.has(sup.id),
+      ),
+    [inspectors, selectedInspectorIds, assignedInspectorIdsInRange],
+  );
+
+  const getInspectorsForBlock = (block: ShiftBlock): SupervisorProfile[] => {
+    if (editable) return visibleInspectorsInEditor;
+    return inspectors.filter((sup) => {
+      let hasMorning = false;
+      let hasAfternoon = false;
+      let hasOff = false;
+      for (const d of days) {
+        const shift = entriesBySupDate[makeEntryKey(sup.id, d.iso)]?.shift ?? '';
+        if (shift === 'PE27' || shift === 'PE21') hasMorning = true;
+        else if (shift === 'PE28') hasAfternoon = true;
+        else if (shift === 'FDSO' || shift === 'VAC' || shift === 'COMP') hasOff = true;
+      }
+      if (block === 'MORNING') {
+        return hasMorning || (!hasAfternoon && hasOff);
+      }
+      return hasAfternoon;
+    });
+  };
 
   const referibleCandidates = useMemo(
     () => activeProfiles.filter((p) => p.roles.includes('REFERIBLE') || p.roles.includes('COORDINADOR')),
@@ -177,12 +275,49 @@ export function SupervisorPlannerGrid({
     }
   };
 
+  const handleCoordCellAction = (
+    slotIndex: 0 | 1,
+    dateIso: string,
+    isDrag = false,
+    dragCompanyMode?: 'add' | 'remove',
+  ) => {
+    if (!editable) return;
+    if (activeTool.kind === 'SHIFT') {
+      if (!isDrag) {
+        setEditingCoordSlot({ slotIndex, dateIso });
+      }
+      return;
+    }
+
+    const slotId = COORD_SLOT_IDS[slotIndex];
+    const slotKey = makeEntryKey(slotId, dateIso);
+    const slotEntry = entriesBySupDate[slotKey];
+    const g = guardiasByDate[dateIso];
+    const coordId = (slotEntry?.shift || g?.coordinacion_ids[slotIndex] || '').trim();
+    const mode =
+      activeTool.kind === 'CLEAR_COMPANIES'
+        ? 'clear'
+        : dragCompanyMode ?? companyDragModeRef.current;
+    const company = activeTool.kind === 'COMPANY' ? activeTool.company : null;
+    const res = applyCompanyBrushToCoordSlot(slotEntry, coordId, company, mode);
+    if (res.rejectedReason) {
+      if (!isDrag) {
+        onValidationMessage?.(`Coordinación ${slotIndex + 1} (${dateIso}): ${res.rejectedReason}`);
+      }
+      return;
+    }
+    if (res.changed) {
+      onChangeEntryCompanies(slotId, dateIso, res.nextCompanies);
+    }
+  };
+
   const renderBlockRows = (block: ShiftBlock) => {
     const isMorning = block === 'MORNING';
     const coverageMap = isMorning ? validation.coverageMorning : validation.coverageAfternoon;
     const blockTitle = isMorning
       ? 'TURNO MAÑANA — 08:00 a 16:00 HRS (PE27)'
       : 'TURNO TARDE — 16:00 a 24:00 HRS (PE28)';
+    const blockInspectors = getInspectorsForBlock(block);
 
     return (
       <>
@@ -203,18 +338,22 @@ export function SupervisorPlannerGrid({
           </td>
         </tr>
 
-        {inspectors.length === 0 ? (
+        {blockInspectors.length === 0 ? (
           <tr>
             <td
               colSpan={days.length + 1}
               className="px-4 py-6 text-center text-xs"
               style={{ color: 'var(--pluz-muted)' }}
             >
-              No hay inspectores activos en este grupo.
+              {editable
+                ? inspectors.length === 0
+                  ? 'No hay inspectores activos en este grupo.'
+                  : 'Usa el desplegable «Inspectores» arriba para elegir con quiénes planificar este rango.'
+                : 'Sin inspectores asignados en este turno para el rango seleccionado.'}
             </td>
           </tr>
         ) : (
-          inspectors.map((sup) => (
+          blockInspectors.map((sup) => (
             <tr key={`${block}-${sup.id}`} className="border-b hover:bg-slate-50/70" style={{ borderColor: 'var(--pluz-border)' }}>
               {/* Sticky Col 1: Supervisor */}
               <td className="sticky left-0 z-10 bg-white px-3 py-2 border-r min-w-[175px]" style={{ borderColor: 'var(--pluz-border)' }}>
@@ -269,6 +408,9 @@ export function SupervisorPlannerGrid({
                 } else if (cellState.mark === 'V') {
                   bg = '#FEF08A';
                   fg = '#854D0E';
+                } else if (cellState.mark === 'C') {
+                  bg = '#FFEDD5';
+                  fg = '#9A3412';
                 }
 
                 const tooltipText = cellState.blocked
@@ -388,6 +530,16 @@ export function SupervisorPlannerGrid({
     ? weeks.find((w) => w.days.some((d) => d.iso === editingGuardiaDate)) ?? null
     : null;
 
+  const activeCoordSlotWeek = editingCoordSlot
+    ? weeks.find((w) => w.days.some((d) => d.iso === editingCoordSlot.dateIso)) ?? null
+    : null;
+
+  const filteredDropdownInspectors = useMemo(() => {
+    const q = inspectorSearch.trim().toLowerCase();
+    if (!q) return inspectors;
+    return inspectors.filter((p) => p.nombre.toLowerCase().includes(q));
+  }, [inspectors, inspectorSearch]);
+
   const allCompanyOptions = useMemo(() => {
     const set = new Set<string>(availableContratas.map((c) => c.trim().toUpperCase()));
     for (const entry of Object.values(entriesBySupDate)) {
@@ -437,6 +589,116 @@ export function SupervisorPlannerGrid({
                 </button>
               );
             })}
+            {/* Inspector Dropdown Selector */}
+            <div className="relative" ref={dropdownRef}>
+              <button
+                type="button"
+                onClick={() => setInspectorDropdownOpen((prev) => !prev)}
+                className="tactile-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer hover:bg-slate-50"
+                style={{
+                  borderColor: inspectorDropdownOpen ? 'var(--pluz-primary)' : 'var(--pluz-border)',
+                  color: 'var(--pluz-primary)',
+                  backgroundColor: '#F8FAFC',
+                }}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>
+                  Inspectores ({visibleInspectorsInEditor.length} / {inspectors.length})
+                </span>
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+
+              {inspectorDropdownOpen && (
+                <div
+                  className="absolute left-0 sm:right-0 sm:left-auto mt-1.5 w-72 rounded-xl border bg-white shadow-xl z-40 overflow-hidden"
+                  style={{ borderColor: 'var(--pluz-border)' }}
+                >
+                  <div className="p-2.5 border-b space-y-2" style={{ borderColor: 'var(--pluz-border)' }}>
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={inspectorSearch}
+                        onChange={(e) => setInspectorSearch(e.target.value)}
+                        placeholder="Buscar inspector..."
+                        className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg border outline-none"
+                        style={{ borderColor: 'var(--pluz-border)' }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedInspectorIds(new Set(inspectors.map((i) => i.id)))}
+                        className="font-semibold hover:underline cursor-pointer"
+                        style={{ color: 'var(--pluz-primary)' }}
+                      >
+                        Todos
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedInspectorIds(new Set(assignedInspectorIdsInRange))}
+                        className="font-semibold hover:underline cursor-pointer text-slate-600"
+                      >
+                        Solo con turnos
+                      </button>
+                    </div>
+                  </div>
+                  <div className="max-h-60 overflow-y-auto p-1.5 space-y-0.5">
+                    {filteredDropdownInspectors.length === 0 ? (
+                      <div className="px-3 py-4 text-center text-xs text-slate-400">
+                        Sin coincidencias
+                      </div>
+                    ) : (
+                      filteredDropdownInspectors.map((sup) => {
+                        const hasShifts = assignedInspectorIdsInRange.has(sup.id);
+                        const checked = selectedInspectorIds.has(sup.id) || hasShifts;
+                        return (
+                          <button
+                            key={sup.id}
+                            type="button"
+                            disabled={hasShifts}
+                            onClick={() => {
+                              setSelectedInspectorIds((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(sup.id)) next.delete(sup.id);
+                                else next.add(sup.id);
+                                return next;
+                              });
+                            }}
+                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-left ${
+                              hasShifts
+                                ? 'opacity-75 cursor-default bg-slate-50'
+                                : 'hover:bg-slate-100 cursor-pointer'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className="w-4 h-4 rounded border flex items-center justify-center shrink-0"
+                                style={{
+                                  backgroundColor: checked ? 'var(--pluz-primary)' : '#FFFFFF',
+                                  borderColor: checked ? 'var(--pluz-primary)' : '#CBD5E1',
+                                }}
+                              >
+                                {checked && <Check className="w-3 h-3 text-white" />}
+                              </span>
+                              <span className="font-semibold truncate text-slate-800">
+                                {sup.nombre}
+                              </span>
+                            </div>
+                            {hasShifts && (
+                              <span className="text-[10px] font-semibold text-slate-400 shrink-0">
+                                Con turnos
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <span className="text-[11px] ml-auto hidden md:inline" style={{ color: 'var(--pluz-muted)' }}>
               Haz clic o arrastra sobre las celdas. Si ya está en Tarde, Mañana se bloquea automáticamente.
             </span>
@@ -619,47 +881,101 @@ export function SupervisorPlannerGrid({
                 })}
               </tr>
 
-              {/* Row 4: Daily Coordinación */}
-              <tr className="border-b" style={{ borderColor: 'var(--pluz-border)', backgroundColor: '#F0FDF4' }}>
-                <th
-                  className="sticky left-0 z-20 px-3 py-1.5 text-left text-[11px] font-bold border-r"
-                  style={{
-                    backgroundColor: '#F0FDF4',
-                    color: '#166534',
-                    borderColor: 'var(--pluz-border)',
-                  }}
+              {/* Row 4 & 5: Daily Coordinación 1 & 2 */}
+              {([0, 1] as const).map((slotIndex) => (
+                <tr
+                  key={`coord-row-${slotIndex}`}
+                  className="border-b"
+                  style={{ borderColor: 'var(--pluz-border)', backgroundColor: '#F0FDF4' }}
                 >
-                  Coordinación (07:00 - 19:00)
-                </th>
-                {days.map((d) => {
-                  const g = guardiasByDate[d.iso];
-                  const names = (g?.coordinacion_ids ?? [])
-                    .map((id) => profilesById.get(id)?.nombre)
-                    .filter((n): n is string => Boolean(n));
-                  const isSep = weekStartSet.has(d.iso);
-                  return (
-                    <td
-                      key={d.iso}
-                      onClick={() => editable && setEditingGuardiaDate(d.iso)}
-                      title={
-                        names.length > 0
-                          ? `Coordinación ${d.iso}: ${names.join(', ')}`
-                          : `Sin coordinación el ${d.iso}${editable ? ' (clic para asignar)' : ''}`
-                      }
-                      className={`px-1 py-1.5 text-center text-[10px] font-bold border-r truncate max-w-[54px] ${
-                        isSep ? 'border-l-2 border-l-slate-400' : ''
-                      } ${editable ? 'cursor-pointer hover:bg-emerald-100' : ''}`}
-                      style={{ borderColor: 'var(--pluz-border)', color: '#166534' }}
-                    >
-                      {names.length > 0
-                        ? names.length === 1
-                          ? shortPersonName(names[0])
-                          : `${shortPersonName(names[0])} +${names.length - 1}`
-                        : '—'}
-                    </td>
-                  );
-                })}
-              </tr>
+                  <th
+                    className="sticky left-0 z-20 px-3 py-1.5 text-left text-[11px] font-bold border-r"
+                    style={{
+                      backgroundColor: '#F0FDF4',
+                      color: '#166534',
+                      borderColor: 'var(--pluz-border)',
+                    }}
+                  >
+                    Coordinación {slotIndex + 1} (07:00 - 19:00)
+                  </th>
+                  {days.map((d) => {
+                    const resolved = resolveDayCoordinators(
+                      d.iso,
+                      guardiasByDate[d.iso],
+                      entriesBySupDate,
+                      profilesById,
+                    )[slotIndex];
+                    const isSep = weekStartSet.has(d.iso);
+                    const activeCompanyHighlighted =
+                      editable &&
+                      activeTool.kind === 'COMPANY' &&
+                      resolved.companies.includes(activeTool.company);
+                    const titleText = resolved.profile
+                      ? resolved.companies.length > 0
+                        ? `Coordinación ${slotIndex + 1} (${d.iso}): ${resolved.profile.nombre} — ${resolved.companies.join(', ')}`
+                        : `Coordinación ${slotIndex + 1} (${d.iso}): ${resolved.profile.nombre}`
+                      : `Sin coordinador ${slotIndex + 1} el ${d.iso}${editable ? ' (clic para asignar)' : ''}`;
+
+                    return (
+                      <td
+                        key={d.iso}
+                        data-testid={`cell-COORD-${slotIndex}-${d.iso}`}
+                        onMouseDown={(e) => {
+                          if (!editable) return;
+                          e.preventDefault();
+                          setIsPainting(true);
+                          let dragMode: 'add' | 'remove' | undefined;
+                          if (activeTool.kind === 'COMPANY') {
+                            dragMode = resolved.companies.includes(activeTool.company)
+                              ? 'remove'
+                              : 'add';
+                            companyDragModeRef.current = dragMode;
+                          }
+                          handleCoordCellAction(slotIndex, d.iso, false, dragMode);
+                        }}
+                        onMouseEnter={() => {
+                          if (editable && isPainting && activeTool.kind !== 'SHIFT') {
+                            handleCoordCellAction(slotIndex, d.iso, true);
+                          }
+                        }}
+                        title={titleText}
+                        className={`px-1 py-1 text-center text-[10px] font-bold border-r max-w-[58px] select-none ${
+                          isSep ? 'border-l-2 border-l-slate-400' : ''
+                        } ${editable ? 'cursor-pointer hover:bg-emerald-100' : ''}`}
+                        style={{
+                          borderColor: 'var(--pluz-border)',
+                          color: '#166534',
+                          boxShadow:
+                            activeCompanyHighlighted && activeTool.kind === 'COMPANY'
+                              ? `inset 0 0 0 2px ${getContrataColor(activeTool.company)}`
+                              : undefined,
+                        }}
+                      >
+                        <div className="flex flex-col items-center justify-center gap-0.5 leading-tight">
+                          <span className="truncate max-w-[52px]">
+                            {resolved.profile ? shortPersonName(resolved.profile.nombre) : '—'}
+                          </span>
+                          {resolved.companies.length > 0 && (
+                            <div
+                              data-testid={`dots-COORD-${slotIndex}-${d.iso}`}
+                              className="flex flex-wrap items-center justify-center gap-0.5 max-w-[44px]"
+                            >
+                              {resolved.companies.map((emp) => (
+                                <span
+                                  key={emp}
+                                  className="w-2 h-2 rounded-full shrink-0 border border-white/80"
+                                  style={{ backgroundColor: getContrataColor(emp) }}
+                                  title={emp}
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
             </thead>
 
             <tbody>
@@ -670,43 +986,45 @@ export function SupervisorPlannerGrid({
         </div>
       </div>
 
-      {/* Validation Summary */}
-      <div
-        className="rounded-xl border bg-white p-4"
-        style={{ borderColor: 'var(--pluz-border)' }}
-      >
-        <div className="flex items-center gap-2 mb-2.5">
-          {validation.alerts.length === 0 ? (
-            <CheckCircle2 className="w-4 h-4" style={{ color: 'var(--pluz-success)' }} />
-          ) : (
-            <AlertTriangle className="w-4 h-4" style={{ color: 'var(--pluz-danger)' }} />
-          )}
-          <h3 className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--pluz-ink)' }}>
-            Validación de cobertura y descansos ({validation.alerts.length})
-          </h3>
-        </div>
-        {validation.alerts.length === 0 ? (
-          <p className="text-xs" style={{ color: 'var(--pluz-muted)' }}>
-            Sin conflictos detectados: cobertura completa en Mañana y Tarde, y sin descansos menores a 12h.
-          </p>
-        ) : (
-          <div className="space-y-1.5">
-            {validation.alerts.slice(0, 6).map((a, idx) => (
-              <div
-                key={idx}
-                className="px-3 py-2 rounded-lg text-xs border"
-                style={{
-                  backgroundColor: a.level === 'danger' ? '#FEF2F2' : '#FFFBEB',
-                  borderColor: a.level === 'danger' ? '#FECACA' : '#FDE68A',
-                  color: a.level === 'danger' ? '#991B1B' : '#92400E',
-                }}
-              >
-                <strong>{a.title}:</strong> {a.detail}
-              </div>
-            ))}
+      {/* Validation Summary (only in PLANNER mode) */}
+      {editable && (
+        <div
+          className="rounded-xl border bg-white p-4"
+          style={{ borderColor: 'var(--pluz-border)' }}
+        >
+          <div className="flex items-center gap-2 mb-2.5">
+            {validation.alerts.length === 0 ? (
+              <CheckCircle2 className="w-4 h-4" style={{ color: 'var(--pluz-success)' }} />
+            ) : (
+              <AlertTriangle className="w-4 h-4" style={{ color: 'var(--pluz-danger)' }} />
+            )}
+            <h3 className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--pluz-ink)' }}>
+              Validación de cobertura y descansos ({validation.alerts.length})
+            </h3>
           </div>
-        )}
-      </div>
+          {validation.alerts.length === 0 ? (
+            <p className="text-xs" style={{ color: 'var(--pluz-muted)' }}>
+              Sin conflictos detectados: cobertura completa en Mañana y Tarde, y sin descansos menores a 12h.
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              {validation.alerts.slice(0, 6).map((a, idx) => (
+                <div
+                  key={idx}
+                  className="px-3 py-2 rounded-lg text-xs border"
+                  style={{
+                    backgroundColor: a.level === 'danger' ? '#FEF2F2' : '#FFFBEB',
+                    borderColor: a.level === 'danger' ? '#FECACA' : '#FDE68A',
+                    color: a.level === 'danger' ? '#991B1B' : '#92400E',
+                  }}
+                >
+                  <strong>{a.title}:</strong> {a.detail}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Modal: Edit Daily Referible & Coordinación */}
       {editable && editingGuardiaDate && activeGuardiaDay && (
@@ -862,6 +1180,134 @@ export function SupervisorPlannerGrid({
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Modal: Edit Coordinator Slot (Dropdown + Apply to Week) */}
+      {editable && editingCoordSlot && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/45"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Editar Coordinación ${editingCoordSlot.slotIndex + 1}`}
+        >
+          {(() => {
+            const { slotIndex, dateIso } = editingCoordSlot;
+            const resolved = resolveDayCoordinators(
+              dateIso,
+              guardiasByDate[dateIso],
+              entriesBySupDate,
+              profilesById,
+            )[slotIndex];
+            const horario =
+              guardiasByDate[dateIso]?.coordinacion_horario ?? DEFAULT_COORDINACION_HORARIO;
+
+            return (
+              <div
+                className="modal-surface w-full max-w-sm rounded-2xl bg-white border shadow-2xl overflow-hidden"
+                style={{ borderColor: 'var(--pluz-border)' }}
+              >
+                <div
+                  className="px-5 py-3.5 border-b flex items-center justify-between"
+                  style={{ borderColor: 'var(--pluz-border)' }}
+                >
+                  <div>
+                    <h4 className="text-sm font-bold" style={{ color: 'var(--pluz-ink)' }}>
+                      Coordinación {slotIndex + 1}
+                    </h4>
+                    <p className="text-[11px]" style={{ color: 'var(--pluz-muted)' }}>
+                      {formatLongSpanishDate(dateIso)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingCoordSlot(null)}
+                    className="p-1 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="p-5 space-y-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Coordinador asignado
+                    </label>
+                    <select
+                      value={resolved.id}
+                      onChange={(e) => onChangeCoordSlot?.(slotIndex, dateIso, e.target.value)}
+                      className="w-full px-3 py-2 text-xs rounded-lg border bg-white outline-none"
+                      style={{ borderColor: 'var(--pluz-border)' }}
+                      aria-label={`Coordinador ${slotIndex + 1}`}
+                    >
+                      <option value="">Sin asignar</option>
+                      {coordCandidates.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.nombre}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Horario de coordinación
+                    </label>
+                    <input
+                      type="text"
+                      value={horario}
+                      onChange={(e) =>
+                        onChangeDayGuardia(dateIso, { coordinacion_horario: e.target.value })
+                      }
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border outline-none"
+                      style={{ borderColor: 'var(--pluz-border)' }}
+                      aria-label="Horario coordinación"
+                    />
+                  </div>
+
+                  <p className="text-[11px]" style={{ color: 'var(--pluz-muted)' }}>
+                    Para asignar contratas a este coordinador, usa el <strong>Pincel de contrata</strong> directamente sobre su celda.
+                  </p>
+
+                  <div
+                    className="pt-3 border-t flex items-center justify-between gap-2"
+                    style={{ borderColor: 'var(--pluz-border)' }}
+                  >
+                    {activeCoordSlotWeek && onApplyCoordSlotToWeek ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onApplyCoordSlotToWeek(
+                            slotIndex,
+                            activeCoordSlotWeek.days,
+                            resolved.id,
+                            horario,
+                          );
+                          setEditingCoordSlot(null);
+                        }}
+                        className="tactile-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer hover:bg-slate-50"
+                        style={{ borderColor: 'var(--pluz-border)', color: 'var(--pluz-primary)' }}
+                      >
+                        <Users className="w-3.5 h-3.5" />
+                        <span>Aplicar a {activeCoordSlotWeek.label}</span>
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setEditingCoordSlot(null)}
+                      className="tactile-btn px-4 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer"
+                      style={{ backgroundColor: 'var(--pluz-primary)' }}
+                    >
+                      Listo
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
     </div>

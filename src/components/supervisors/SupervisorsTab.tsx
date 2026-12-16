@@ -21,12 +21,15 @@ import {
   unlockSupAccess,
 } from '../../services/supervisorsClient';
 import {
+  normalizeGroup,
+  type ContrataMeta,
   type OperalogGroup,
   type ToastMessage,
   type UserGroupScope,
   type UserSession,
 } from '../../types/operalog';
 import {
+  COORD_SLOT_IDS,
   createEmptyDayGuardia,
   makeEntryKey,
   type DayGuardia,
@@ -41,6 +44,7 @@ import {
   buildFourWeekRange,
   formatDayGuardiaForWhatsApp,
   isWorkShift,
+  resolveDayCoordinators,
   shiftFourWeekAnchor,
 } from '../../utils/supervisorSchedule';
 import { exportHrMatrixXlsx } from '../../utils/supervisorHrExport';
@@ -54,6 +58,7 @@ export interface SupervisorsTabProps {
   activeGroup: UserGroupScope;
   availableGroups: OperalogGroup[];
   contratas: string[];
+  contratasMeta?: ContrataMeta[];
   onToast: (toast: Omit<ToastMessage, 'id'>) => void;
 }
 
@@ -73,6 +78,7 @@ export function SupervisorsTab({
   activeGroup,
   availableGroups,
   contratas,
+  contratasMeta,
   onToast,
 }: SupervisorsTabProps) {
   const todayIso = useMemo(() => getTodayIsoDate(), []);
@@ -90,6 +96,16 @@ export function SupervisorsTab({
 
   const effectiveGrupo =
     activeGroup && activeGroup !== 'ALL' ? activeGroup : localGroup;
+
+  const effectiveContratas = useMemo(() => {
+    if (contratasMeta && contratasMeta.length > 0) {
+      const filtered = contratasMeta
+        .filter((c) => normalizeGroup(c.grupo, 'BT') === effectiveGrupo)
+        .map((c) => c.nombre);
+      if (filtered.length > 0) return filtered;
+    }
+    return contratas;
+  }, [contratasMeta, contratas, effectiveGrupo]);
 
   // Second-level edit lock (only available when isHistoryUnlocked === true)
   const [isPlannerUnlocked, setIsPlannerUnlocked] = useState(false);
@@ -214,6 +230,19 @@ export function SupervisorsTab({
     const afternoonRows = activeInspectors.map(toRow).filter((r) => r.shift === 'PE28');
     const guardiaToday =
       guardiasByDate[todayIso] ?? createEmptyDayGuardia(todayIso, effectiveGrupo);
+    const profilesMap = new Map(profiles.map((p) => [p.id, p]));
+    const coordinacionRows = resolveDayCoordinators(
+      todayIso,
+      guardiaToday,
+      entriesBySupDate,
+      profilesMap,
+    )
+      .filter((c): c is typeof c & { profile: SupervisorProfile } => Boolean(c.profile))
+      .map((c) => ({
+        name: c.profile.nombre,
+        companies: c.companies,
+        phone: c.profile.celular,
+      }));
 
     const text = formatDayGuardiaForWhatsApp(
       todayIso,
@@ -222,6 +251,7 @@ export function SupervisorsTab({
       morningRows,
       afternoonRows,
       profilesById,
+      coordinacionRows,
     );
 
     try {
@@ -272,6 +302,81 @@ export function SupervisorsTab({
       };
     });
     setIsDirty(true);
+  };
+
+  const handleChangeCoordSlot = (slotIndex: 0 | 1, dateIso: string, coordId: string) => {
+    const slotKey = makeEntryKey(COORD_SLOT_IDS[slotIndex], dateIso);
+    const otherKey = makeEntryKey(COORD_SLOT_IDS[slotIndex === 0 ? 1 : 0], dateIso);
+    setEntriesBySupDate((prev) => {
+      const existing = prev[slotKey];
+      const nextEntries: Record<string, SupervisorDayEntry> = {
+        ...prev,
+        [slotKey]: {
+          shift: coordId as ShiftCode,
+          empresas: coordId ? existing?.empresas : undefined,
+        },
+      };
+      const slot1Id = slotIndex === 0 ? coordId : (prev[otherKey]?.shift ?? '');
+      const slot2Id = slotIndex === 1 ? coordId : (prev[otherKey]?.shift ?? '');
+      const syncIds = [slot1Id, slot2Id].filter(Boolean);
+      setGuardiasByDate((gPrev) => {
+        const base = gPrev[dateIso] ?? createEmptyDayGuardia(dateIso, effectiveGrupo);
+        return {
+          ...gPrev,
+          [dateIso]: {
+            ...base,
+            fecha: dateIso,
+            grupo: effectiveGrupo,
+            coordinacion_ids: syncIds,
+          },
+        };
+      });
+      return nextEntries;
+    });
+    setIsDirty(true);
+  };
+
+  const handleApplyCoordSlotToWeek = (
+    slotIndex: 0 | 1,
+    weekDays: ScheduleDay[],
+    coordId: string,
+    horario: string,
+  ) => {
+    setEntriesBySupDate((prev) => {
+      const next = { ...prev };
+      for (const d of weekDays) {
+        const slotKey = makeEntryKey(COORD_SLOT_IDS[slotIndex], d.iso);
+        const existing = next[slotKey];
+        next[slotKey] = {
+          shift: coordId as ShiftCode,
+          empresas: coordId ? existing?.empresas : undefined,
+        };
+      }
+      setGuardiasByDate((gPrev) => {
+        const gNext = { ...gPrev };
+        for (const d of weekDays) {
+          const base = gNext[d.iso] ?? createEmptyDayGuardia(d.iso, effectiveGrupo);
+          const otherKey = makeEntryKey(COORD_SLOT_IDS[slotIndex === 0 ? 1 : 0], d.iso);
+          const otherId = next[otherKey]?.shift || base.coordinacion_ids[slotIndex === 0 ? 1 : 0] || '';
+          const syncIds = (slotIndex === 0 ? [coordId, otherId] : [otherId, coordId]).filter(Boolean);
+          gNext[d.iso] = {
+            ...base,
+            fecha: d.iso,
+            grupo: effectiveGrupo,
+            coordinacion_horario: horario,
+            coordinacion_ids: syncIds,
+          };
+        }
+        return gNext;
+      });
+      return next;
+    });
+    setIsDirty(true);
+    onToast({
+      type: 'info',
+      title: `Coordinación ${slotIndex + 1} aplicada a la semana`,
+      description: 'Recuerda pulsar Guardar cambios para persistir.',
+    });
   };
 
   const handleChangeDayGuardia = (dateIso: string, patch: Partial<DayGuardia>) => {
@@ -660,10 +765,12 @@ export function SupervisorsTab({
           profiles={profiles}
           entriesBySupDate={entriesBySupDate}
           guardiasByDate={guardiasByDate}
-          availableContratas={contratas}
+          availableContratas={effectiveContratas}
           editable={isHistoryUnlocked && isPlannerUnlocked}
           onChangeShift={handleChangeShift}
           onChangeEntryCompanies={handleChangeEntryCompanies}
+          onChangeCoordSlot={handleChangeCoordSlot}
+          onApplyCoordSlotToWeek={handleApplyCoordSlotToWeek}
           onChangeDayGuardia={handleChangeDayGuardia}
           onApplyGuardiaToWeek={handleApplyGuardiaToWeek}
           onEditProfile={(prof) => {

@@ -196,15 +196,13 @@ export function SupervisorQuickStrip({
     );
   };
 
-  // For contractor, prefer showing their matched inspector(s) in the strip; fallback to all if none matched
-  const stripMorning =
-    !isAdmin && todayRows.morning.some((r) => r.isMine)
-      ? todayRows.morning.filter((r) => r.isMine)
-      : todayRows.morning;
-  const stripAfternoon =
-    !isAdmin && todayRows.afternoon.some((r) => r.isMine)
-      ? todayRows.afternoon.filter((r) => r.isMine)
-      : todayRows.afternoon;
+  // For contractor, show only their matched inspector(s) in the strip
+  const stripMorning = !isAdmin
+    ? todayRows.morning.filter((r) => r.isMine)
+    : todayRows.morning;
+  const stripAfternoon = !isAdmin
+    ? todayRows.afternoon.filter((r) => r.isMine)
+    : todayRows.afternoon;
 
   return (
     <div className="mb-4">
@@ -372,7 +370,13 @@ export function SupervisorQuickStrip({
                     );
                   })}
                 </tr>
-                {activeInspectors.map((sup) => (
+                {activeInspectors
+                  .filter((sup) =>
+                    currentWeek.days.some(
+                      (d) => (entriesBySupDate[makeEntryKey(sup.id, d.iso)]?.shift ?? '') !== '',
+                    ),
+                  )
+                  .map((sup) => (
                   <tr key={sup.id} className="border-t" style={{ borderColor: 'var(--pluz-border)' }}>
                     <td className="px-2.5 py-1.5 font-semibold text-slate-800">
                       {sup.nombre}
@@ -400,6 +404,10 @@ export function SupervisorQuickStrip({
                         label = 'Vac.';
                         bg = '#FEF08A';
                         fg = '#854D0E';
+                      } else if (shift === 'COMP') {
+                        label = 'Comp.';
+                        bg = '#FFEDD5';
+                        fg = '#9A3412';
                       }
                       return (
                         <td

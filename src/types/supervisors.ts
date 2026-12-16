@@ -1,12 +1,12 @@
 import type { OperalogGroup } from './operalog';
 
-export type ShiftCode = '' | 'PE27' | 'PE28' | 'FDSO' | 'VAC' | 'PE21';
+export type ShiftCode = '' | 'PE27' | 'PE28' | 'FDSO' | 'VAC' | 'COMP' | 'PE21';
 
 export type SupervisorRole = 'INSPECTOR' | 'COORDINADOR' | 'REFERIBLE';
 
 export type SupervisorAccessLevel = 'DAY' | 'VIEW_MONTH' | 'PLANNER';
 
-export type PlannerBrush = 'WORK' | 'FDSO' | 'VAC' | '';
+export type PlannerBrush = 'WORK' | 'FDSO' | 'VAC' | 'COMP' | '';
 
 export type ActivePlannerTool =
   | { kind: 'SHIFT'; brush: PlannerBrush }
@@ -77,6 +77,10 @@ export interface ScheduleValidationResult {
 
 export const DEFAULT_REFERIBLE_HORARIO = '19:00 - 07:00';
 export const DEFAULT_COORDINACION_HORARIO = '07:00 - 19:00';
+
+export const COORD_SLOT_1_ID = 'coord-slot-1';
+export const COORD_SLOT_2_ID = 'coord-slot-2';
+export const COORD_SLOT_IDS = [COORD_SLOT_1_ID, COORD_SLOT_2_ID] as const;
 
 export function makeEntryKey(supId: string, dateIso: string): string {
   return `${supId}__${dateIso}`;

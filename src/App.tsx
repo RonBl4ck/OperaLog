@@ -581,6 +581,7 @@ export default function App() {
               activeGroup={adminGroupFilter}
               availableGroups={availableGroups}
               contratas={scopedContratas}
+              contratasMeta={contratasMeta}
               onToast={addToast}
             />
           </Suspense>

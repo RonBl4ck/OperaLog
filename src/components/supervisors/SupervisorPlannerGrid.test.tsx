@@ -2,9 +2,26 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SupervisorPlannerGrid } from './SupervisorPlannerGrid';
 import { buildCustomWeekSegments } from '../../utils/supervisorSchedule';
-import { makeEntryKey, type SupervisorProfile } from '../../types/supervisors';
+import {
+  COORD_SLOT_1_ID,
+  makeEntryKey,
+  type ShiftCode,
+  type SupervisorProfile,
+} from '../../types/supervisors';
 
 const PROFILES: SupervisorProfile[] = [
+  {
+    id: 'sup-jose',
+    nombre: 'Jose Rodriguez',
+    nombre_completo: 'RODRIGUEZ JOSE',
+    codigo_sap: '50001101',
+    celular: '949026969',
+    grupo: 'BT',
+    roles: ['REFERIBLE', 'COORDINADOR'],
+    empresas: [],
+    orden: 0,
+    activo: true,
+  },
   {
     id: 'sup-anthony',
     nombre: 'Anthony Arcos',
@@ -15,6 +32,18 @@ const PROFILES: SupervisorProfile[] = [
     roles: ['INSPECTOR'],
     empresas: ['ALFACO', 'COBRA'],
     orden: 1,
+    activo: true,
+  },
+  {
+    id: 'sup-fidel',
+    nombre: 'Fidel de la Cruz',
+    nombre_completo: 'DE LA CRUZ FIDEL',
+    codigo_sap: '50010079',
+    celular: '976406119',
+    grupo: 'BT',
+    roles: ['INSPECTOR'],
+    empresas: [],
+    orden: 2,
     activo: true,
   },
 ];
@@ -49,6 +78,7 @@ describe('SupervisorPlannerGrid', () => {
 
     expect(screen.getByText(/TURNO MAÑANA/i)).toBeTruthy();
     expect(screen.getByText(/TURNO TARDE/i)).toBeTruthy();
+    expect(screen.getByText(/Validación de cobertura y descansos/i)).toBeTruthy();
     expect(screen.queryByText(/PANAMERICANA/i)).toBeNull();
     expect(screen.queryByText(/COLONIAL/i)).toBeNull();
     expect(screen.queryByRole('columnheader', { name: /Empresas/i })).toBeNull();
@@ -122,7 +152,58 @@ describe('SupervisorPlannerGrid', () => {
     expect(onChangeEntryCompanies).toHaveBeenCalledWith('sup-anthony', '2026-11-02', []);
   });
 
-  it('hides brush palette, shows read-only contrata legend, and prevents edits when editable is false (VIEW_MONTH mode)', () => {
+  it('supports Compensatorio brush, inspector dropdown in empty range, and 2 Coordinación rows with contrata dots', () => {
+    const { days, weeks } = buildCustomWeekSegments('2026-11-02', '2026-11-03');
+    const onChangeShift = vi.fn();
+    const onChangeEntryCompanies = vi.fn();
+    const onChangeCoordSlot = vi.fn();
+
+    render(
+      <SupervisorPlannerGrid
+        grupo="BT"
+        days={days}
+        weeks={weeks}
+        profiles={PROFILES}
+        entriesBySupDate={{
+          [makeEntryKey(COORD_SLOT_1_ID, '2026-11-02')]: {
+            shift: 'sup-jose' as ShiftCode,
+          },
+        }}
+        guardiasByDate={{}}
+        availableContratas={['ALFACO', 'COBRA']}
+        editable={true}
+        onChangeShift={onChangeShift}
+        onChangeEntryCompanies={onChangeEntryCompanies}
+        onChangeCoordSlot={onChangeCoordSlot}
+        onChangeDayGuardia={vi.fn()}
+        onEditProfile={vi.fn()}
+      />,
+    );
+
+    // 2 Coordinación rows are rendered
+    expect(screen.getByText(/Coordinación 1 \(07:00 - 19:00\)/i)).toBeTruthy();
+    expect(screen.getByText(/Coordinación 2 \(07:00 - 19:00\)/i)).toBeTruthy();
+
+    // Editor starts with 0 inspectors when range has no inspector assignments
+    expect(screen.queryByTestId('cell-MORNING-sup-anthony-2026-11-02')).toBeNull();
+    expect(screen.getByText(/Inspectores \(0 \/ 2\)/i)).toBeTruthy();
+
+    // Open dropdown and select Anthony Arcos
+    fireEvent.click(screen.getByRole('button', { name: /Inspectores \(0 \/ 2\)/i }));
+    fireEvent.click(screen.getByText('Anthony Arcos'));
+
+    // Paint Compensatorio (C) on Anthony's morning cell
+    fireEvent.click(screen.getByRole('button', { name: /Compensatorio \(C\)/i }));
+    fireEvent.mouseDown(screen.getByTestId('cell-MORNING-sup-anthony-2026-11-02'));
+    expect(onChangeShift).toHaveBeenCalledWith('sup-anthony', '2026-11-02', 'COMP');
+
+    // Paint ALFACO onto Coordinación 1 cell
+    fireEvent.click(screen.getByRole('button', { name: 'ALFACO' }));
+    fireEvent.mouseDown(screen.getByTestId('cell-COORD-0-2026-11-02'));
+    expect(onChangeEntryCompanies).toHaveBeenCalledWith(COORD_SLOT_1_ID, '2026-11-02', ['ALFACO']);
+  });
+
+  it('hides unassigned inspectors and hides Morning-only inspectors from Afternoon in read-only mode', () => {
     const { days, weeks } = buildCustomWeekSegments('2026-11-02', '2026-11-03');
     const onChangeShift = vi.fn();
 
@@ -132,7 +213,9 @@ describe('SupervisorPlannerGrid', () => {
         days={days}
         weeks={weeks}
         profiles={PROFILES}
-        entriesBySupDate={{}}
+        entriesBySupDate={{
+          [makeEntryKey('sup-anthony', '2026-11-02')]: { shift: 'PE27' },
+        }}
         guardiasByDate={{}}
         availableContratas={['ALFACO']}
         editable={false}
@@ -144,7 +227,17 @@ describe('SupervisorPlannerGrid', () => {
     );
 
     expect(screen.queryByText(/Pincel activo:/i)).toBeNull();
+    expect(screen.queryByText(/Validación de cobertura y descansos/i)).toBeNull();
     expect(screen.getByText(/Contratas:/i)).toBeTruthy();
+
+    // Anthony only worked Morning -> shown in Morning, hidden in Afternoon
+    expect(screen.getByTestId('cell-MORNING-sup-anthony-2026-11-02')).toBeTruthy();
+    expect(screen.queryByTestId('cell-AFTERNOON-sup-anthony-2026-11-02')).toBeNull();
+
+    // Fidel has 0 assignments -> hidden from both blocks
+    expect(screen.queryByTestId('cell-MORNING-sup-fidel-2026-11-02')).toBeNull();
+    expect(screen.queryByTestId('cell-AFTERNOON-sup-fidel-2026-11-02')).toBeNull();
+
     fireEvent.mouseDown(screen.getByTestId('cell-MORNING-sup-anthony-2026-11-02'));
     expect(onChangeShift).not.toHaveBeenCalled();
   });

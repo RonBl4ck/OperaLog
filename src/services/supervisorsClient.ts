@@ -1,11 +1,15 @@
 import { isDemoMode, getTodayIsoDate } from './gasClient';
 import { normalizeGroup, type OperalogGroup, type UserGroupScope } from '../types/operalog';
 import {
+  COORD_SLOT_1_ID,
+  COORD_SLOT_2_ID,
+  COORD_SLOT_IDS,
   createEmptyDayGuardia,
   DEFAULT_COORDINACION_HORARIO,
   DEFAULT_REFERIBLE_HORARIO,
   makeEntryKey,
   type DayGuardia,
+  type ShiftCode,
   type SupervisorAccessLevel,
   type SupervisorDayEntry,
   type SupervisorProfile,
@@ -192,6 +196,15 @@ function buildSeededDemoState(): DemoStoreState {
       coordinacion_horario: DEFAULT_COORDINACION_HORARIO,
     };
 
+    entriesBySupDate[makeEntryKey(COORD_SLOT_1_ID, d.iso)] = {
+      shift: 'sup-jose' as ShiftCode,
+      empresas: ['ALFACO', 'COBRA', 'ALFA'],
+    };
+    entriesBySupDate[makeEntryKey(COORD_SLOT_2_ID, d.iso)] = {
+      shift: 'sup-marco' as ShiftCode,
+      empresas: ['LARI', 'PA', 'BETA'],
+    };
+
     guardiasByDateKey[`AP__${d.iso}`] = {
       fecha: d.iso,
       grupo: 'AP',
@@ -328,8 +341,15 @@ export async function getSupDaySchedule(
       .filter((p) => p.grupo === effectiveGrupo)
       .sort((a, b) => a.orden - b.orden || a.nombre.localeCompare(b.nombre));
     const entriesBySupDate: Record<string, SupervisorDayEntry> = {};
+    const coordSlotSet = new Set<string>(COORD_SLOT_IDS);
     for (const p of profiles) {
       const k = makeEntryKey(p.id, fecha);
+      if (store.entriesBySupDate[k]) {
+        entriesBySupDate[k] = store.entriesBySupDate[k];
+      }
+    }
+    for (const slotId of coordSlotSet) {
+      const k = makeEntryKey(slotId, fecha);
       if (store.entriesBySupDate[k]) {
         entriesBySupDate[k] = store.entriesBySupDate[k];
       }
@@ -374,9 +394,10 @@ export async function getSupRangeSchedule(
     const profileIds = new Set(profiles.map((p) => p.id));
 
     const entriesBySupDate: Record<string, SupervisorDayEntry> = {};
+    const coordSlotSet = new Set<string>(COORD_SLOT_IDS);
     for (const [k, val] of Object.entries(store.entriesBySupDate)) {
       const [supId, dateIso] = k.split('__');
-      if (profileIds.has(supId) && dateIso >= fechaInicio && dateIso <= fechaFin) {
+      if ((profileIds.has(supId) || coordSlotSet.has(supId)) && dateIso >= fechaInicio && dateIso <= fechaFin) {
         entriesBySupDate[k] = val;
       }
     }
