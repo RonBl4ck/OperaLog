@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildMergedSpans,
   buildScheduleImageModel,
   SHIFT_LEGEND_ITEMS,
 } from './supervisorScheduleImage';
@@ -106,5 +107,26 @@ describe('supervisorScheduleImage', () => {
     expect(model.guardiaContacts[0].profile.nombre).toBe('Jose Rodriguez');
     expect(model.guardiaContacts[0].profile.celular).toBe('949026969');
     expect(model.guardiaContacts[0].roleLabel).toBe('Ref / Coord');
+  });
+
+  it('merges consecutive identical Referible/Coordinator days into spans and splits on changes or empty days', () => {
+    const jose = PROFILES[0];
+    const anthony = PROFILES[1];
+    const spans = buildMergedSpans([
+      { key: 'sup-jose', profile: jose, companies: [] },
+      { key: 'sup-jose', profile: jose, companies: [] },
+      { key: 'sup-jose', profile: jose, companies: [] },
+      { key: '', profile: undefined, companies: [] },
+      { key: '', profile: undefined, companies: [] },
+      { key: 'sup-anthony|ALFACO', profile: anthony, companies: ['ALFACO'] },
+      { key: 'sup-anthony|COBRA', profile: anthony, companies: ['COBRA'] },
+    ]);
+
+    expect(spans).toHaveLength(5);
+    expect(spans[0]).toMatchObject({ startIdx: 0, span: 3, key: 'sup-jose' });
+    expect(spans[1]).toMatchObject({ startIdx: 3, span: 1, key: '' });
+    expect(spans[2]).toMatchObject({ startIdx: 4, span: 1, key: '' });
+    expect(spans[3]).toMatchObject({ startIdx: 5, span: 1, companies: ['ALFACO'] });
+    expect(spans[4]).toMatchObject({ startIdx: 6, span: 1, companies: ['COBRA'] });
   });
 });

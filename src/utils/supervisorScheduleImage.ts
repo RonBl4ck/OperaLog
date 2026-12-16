@@ -161,6 +161,36 @@ export function buildScheduleImageModel(params: ScheduleImageParams): ScheduleIm
   };
 }
 
+export interface MergedGuardiaSpan {
+  startIdx: number;
+  span: number;
+  key: string;
+  profile?: SupervisorProfile;
+  companies: string[];
+}
+
+export function buildMergedSpans(
+  items: Array<{ key: string; profile?: SupervisorProfile; companies: string[] }>,
+): MergedGuardiaSpan[] {
+  const spans: MergedGuardiaSpan[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const prev = spans[spans.length - 1];
+    if (prev && item.key !== '' && prev.key === item.key) {
+      prev.span += 1;
+    } else {
+      spans.push({
+        startIdx: i,
+        span: 1,
+        key: item.key,
+        profile: item.profile,
+        companies: item.companies,
+      });
+    }
+  }
+  return spans;
+}
+
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -416,44 +446,61 @@ export async function renderScheduleToCanvasBlob(params: ScheduleImageParams): P
   ctx.stroke();
   ty += dayRowH;
 
-  // Referible Row
+  // Referible Row (merged consecutive identical spans)
   ctx.fillStyle = '#EEF3FB';
   ctx.fillRect(tableX, ty, tableW, refRowH);
   ctx.fillStyle = '#1E3A8A';
   ctx.font = '700 10px Inter, system-ui, sans-serif';
   ctx.textAlign = 'left';
   ctx.fillText('Referible (19:00 - 07:00)', tableX + 12, ty + refRowH / 2);
-  days.forEach((d, di) => {
-    const dx = tableX + leftColW + di * dayColW;
+
+  const refItems = days.map((d) => {
     const g = guardiasByDate[d.iso];
     const refP = (g?.referible_ids ?? [])
       .map((id) => model.profilesById.get(id))
       .find((p): p is SupervisorProfile => Boolean(p));
+    return { key: refP ? refP.id : '', profile: refP, companies: [] as string[] };
+  });
+  const refSpans = buildMergedSpans(refItems);
+
+  for (const sp of refSpans) {
+    const sx = tableX + leftColW + sp.startIdx * dayColW;
+    const sw = sp.span * dayColW;
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.beginPath();
+    ctx.moveTo(sx, ty);
+    ctx.lineTo(sx, ty + refRowH);
+    ctx.stroke();
+
     ctx.textAlign = 'center';
     ctx.fillStyle = '#1E3A8A';
-    if (refP) {
+    if (sp.profile) {
+      const showPhone = (isCompactWeek || sw >= 160) && Boolean(sp.profile.celular);
+      const label = sw >= 120 ? sp.profile.nombre : shortPersonName(sp.profile.nombre);
       ctx.font = '700 10px Inter, system-ui, sans-serif';
       ctx.fillText(
-        shortPersonName(refP.nombre),
-        dx + dayColW / 2,
-        isCompactWeek && refP.celular ? ty + 12 : ty + refRowH / 2,
+        label,
+        sx + sw / 2,
+        showPhone ? ty + 12 : ty + refRowH / 2,
+        sw - 8,
       );
-      if (isCompactWeek && refP.celular) {
+      if (showPhone) {
         ctx.font = '600 9px Inter, system-ui, sans-serif';
-        ctx.fillText(refP.celular, dx + dayColW / 2, ty + 25);
+        ctx.fillText(sp.profile.celular, sx + sw / 2, ty + 25, sw - 8);
       }
     } else {
       ctx.font = '700 10px Inter, system-ui, sans-serif';
-      ctx.fillText('—', dx + dayColW / 2, ty + refRowH / 2);
+      ctx.fillText('—', sx + sw / 2, ty + refRowH / 2);
     }
-  });
+  }
+  ctx.strokeStyle = '#E2E8F0';
   ctx.beginPath();
   ctx.moveTo(tableX, ty + refRowH);
   ctx.lineTo(tableX + tableW, ty + refRowH);
   ctx.stroke();
   ty += refRowH;
 
-  // Coordinación 1 & 2 Rows
+  // Coordinación 1 & 2 Rows (merged consecutive identical spans)
   ([0, 1] as const).forEach((slotIdx) => {
     ctx.fillStyle = '#F0FDF4';
     ctx.fillRect(tableX, ty, tableW, coordRowH);
@@ -462,46 +509,68 @@ export async function renderScheduleToCanvasBlob(params: ScheduleImageParams): P
     ctx.textAlign = 'left';
     ctx.fillText(`Coordinación ${slotIdx + 1} (07:00 - 19:00)`, tableX + 12, ty + coordRowH / 2);
 
-    days.forEach((d, di) => {
-      const dx = tableX + leftColW + di * dayColW;
+    const coordItems = days.map((d) => {
       const resolved = resolveDayCoordinators(
         d.iso,
         guardiasByDate[d.iso],
         entriesBySupDate,
         model.profilesById,
       )[slotIdx];
+      return {
+        key: resolved.profile ? `${resolved.profile.id}|${resolved.companies.join(',')}` : '',
+        profile: resolved.profile,
+        companies: resolved.companies,
+      };
+    });
+    const coordSpans = buildMergedSpans(coordItems);
+
+    for (const sp of coordSpans) {
+      const sx = tableX + leftColW + sp.startIdx * dayColW;
+      const sw = sp.span * dayColW;
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.beginPath();
+      ctx.moveTo(sx, ty);
+      ctx.lineTo(sx, ty + coordRowH);
+      ctx.stroke();
+
       ctx.textAlign = 'center';
       ctx.fillStyle = '#166534';
-      if (resolved.profile) {
+      if (sp.profile) {
+        const showPhone = (isCompactWeek || sw >= 160) && Boolean(sp.profile.celular);
+        const label = sw >= 120 ? sp.profile.nombre : shortPersonName(sp.profile.nombre);
         ctx.font = '700 10px Inter, system-ui, sans-serif';
         ctx.fillText(
-          shortPersonName(resolved.profile.nombre),
-          dx + dayColW / 2,
-          isCompactWeek && resolved.profile.celular ? ty + 12 : ty + 14,
+          label,
+          sx + sw / 2,
+          showPhone ? ty + 12 : ty + 14,
+          sw - 8,
         );
-        if (isCompactWeek && resolved.profile.celular) {
+        if (showPhone) {
           ctx.font = '600 9px Inter, system-ui, sans-serif';
-          ctx.fillText(resolved.profile.celular, dx + dayColW / 2, ty + 24);
+          ctx.fillText(sp.profile.celular, sx + sw / 2, ty + 24, sw - 8);
         }
-        if (resolved.companies.length > 0) {
+        if (sp.companies.length > 0) {
           drawDotsRow(
             ctx,
-            resolved.companies,
-            dx + dayColW / 2,
-            isCompactWeek && resolved.profile.celular ? ty + 35 : ty + 27,
+            sp.companies,
+            sx + sw / 2,
+            showPhone ? ty + 35 : ty + 27,
           );
         }
       } else {
         ctx.font = '700 10px Inter, system-ui, sans-serif';
-        ctx.fillText('—', dx + dayColW / 2, ty + coordRowH / 2);
+        ctx.fillText('—', sx + sw / 2, ty + coordRowH / 2);
       }
-    });
+    }
+    ctx.strokeStyle = '#E2E8F0';
     ctx.beginPath();
     ctx.moveTo(tableX, ty + coordRowH);
     ctx.lineTo(tableX + tableW, ty + coordRowH);
     ctx.stroke();
     ty += coordRowH;
   });
+
+  const shiftsStartY = ty;
 
   // Shift Blocks (Morning & Afternoon)
   const drawShiftBlock = (block: ShiftBlock, list: SupervisorProfile[]) => {
@@ -597,7 +666,7 @@ export async function renderScheduleToCanvasBlob(params: ScheduleImageParams): P
   drawShiftBlock('MORNING', model.morningInspectors);
   drawShiftBlock('AFTERNOON', model.afternoonInspectors);
 
-  // Vertical grid lines
+  // Vertical grid lines (skip Referible/Coord rows so merged spans stay clean)
   ctx.strokeStyle = '#E2E8F0';
   ctx.lineWidth = 1;
   ctx.beginPath();
@@ -605,7 +674,11 @@ export async function renderScheduleToCanvasBlob(params: ScheduleImageParams): P
   ctx.lineTo(tableX + leftColW, y + tableH);
   days.forEach((d, di) => {
     const dx = tableX + leftColW + di * dayColW;
+    // Day header row
     ctx.moveTo(dx, y + weekRowH);
+    ctx.lineTo(dx, y + weekRowH + dayRowH);
+    // Morning & Afternoon blocks
+    ctx.moveTo(dx, shiftsStartY);
     ctx.lineTo(dx, y + tableH);
     if (di > 0 && d.dow === 'LU') {
       ctx.save();
@@ -613,6 +686,8 @@ export async function renderScheduleToCanvasBlob(params: ScheduleImageParams): P
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(dx, y + weekRowH);
+      ctx.lineTo(dx, y + weekRowH + dayRowH);
+      ctx.moveTo(dx, shiftsStartY);
       ctx.lineTo(dx, y + tableH);
       ctx.stroke();
       ctx.restore();
