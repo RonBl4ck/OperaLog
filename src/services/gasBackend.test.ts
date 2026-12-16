@@ -129,9 +129,17 @@ function getFutureDateIso(): string {
   return formatDateIso(d);
 }
 
+function getOffsetDateIso(offsetDays: number): string {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() + offsetDays);
+  return formatDateIso(d);
+}
+
 function createGasHarness(options?: {
   turnHeaders?: string[];
   turnRows?: unknown[][];
+  archiveHeaders?: string[];
+  archiveRows?: unknown[][];
   userRows?: unknown[][];
   auditRows?: unknown[][];
   catalogRows?: unknown[][];
@@ -161,6 +169,22 @@ function createGasHarness(options?: {
     Catalogos: catalogosSheet,
   };
 
+  if (options?.archiveRows || options?.archiveHeaders) {
+    sheets.Turnos_Historico = new MockSheet([
+      options?.archiveHeaders ?? [
+        'fecha',
+        'contratista',
+        'grupo',
+        'total_filas',
+        'headers_json',
+        'archived_at',
+        'payload_json',
+        'payload_json_2',
+      ],
+      ...(options?.archiveRows ?? []),
+    ]);
+  }
+
   const lock = {
     waitLock: vi.fn(),
     tryLock: vi.fn(() => options?.tryLockResult ?? true),
@@ -168,17 +192,45 @@ function createGasHarness(options?: {
   };
 
   const flush = vi.fn();
+  const triggers: Array<{ handler: string }> = [];
 
   const context: Record<string, unknown> = {
     SpreadsheetApp: {
       getActiveSpreadsheet: () => ({
         getSheetByName: (name: string) => sheets[name] ?? null,
+        insertSheet: (name: string) => {
+          const created = new MockSheet([]);
+          sheets[name] = created;
+          return created;
+        },
         getSpreadsheetTimeZone: () => options?.spreadsheetTimeZone ?? 'UTC',
       }),
       flush,
     },
     LockService: {
       getScriptLock: () => lock,
+    },
+    ScriptApp: {
+      getProjectTriggers: () =>
+        triggers.map((t) => ({
+          getHandlerFunction: () => t.handler,
+          _ref: t,
+        })),
+      deleteTrigger: (trigger: { _ref: { handler: string } }) => {
+        const idx = triggers.indexOf(trigger._ref);
+        if (idx !== -1) triggers.splice(idx, 1);
+      },
+      newTrigger: (handler: string) => ({
+        timeBased: () => ({
+          everyDays: () => ({
+            atHour: () => ({
+              create: () => {
+                triggers.push({ handler });
+              },
+            }),
+          }),
+        }),
+      }),
     },
     ContentService: {
       MimeType: { JSON: 'application/json' },
@@ -218,14 +270,34 @@ function createGasHarness(options?: {
     return JSON.parse(res.getContent()) as Record<string, unknown>;
   };
 
+  const callArchive = (retentionDays?: number, chunkSizeOverride?: number) => {
+    const fn = context.archiveOldTurns as (days?: number, chunkSize?: number) => Record<string, unknown>;
+    return fn(retentionDays, chunkSizeOverride);
+  };
+
+  const callRestore = (fecha: string) => {
+    const fn = context.restoreArchivedDate as (f: string) => Record<string, unknown>;
+    return fn(fecha);
+  };
+
+  const callSetupTrigger = () => {
+    const fn = context.setupArchiveTrigger as () => Record<string, unknown>;
+    return fn();
+  };
+
   return {
     turnosSheet,
     catalogosSheet,
     auditoriaSheet,
+    getSheet: (name: string) => sheets[name] ?? null,
+    triggers,
     lock,
     flush,
     callPost,
     callGet,
+    callArchive,
+    callRestore,
+    callSetupTrigger,
   };
 }
 
@@ -660,5 +732,203 @@ describe('GAS Backend (backend-gas/Code.gs) concurrency & persistence', () => {
     expect(allHorarios).toHaveLength(1);
     expect(apItems).toHaveLength(1);
     expect((res2.items as Array<{ grupo: string }>).some((i) => i.grupo === 'AP')).toBe(true);
+  });
+
+  it('archiveOldTurns(7) archives rows older than 7 days by (fecha, contratista), keeps recent rows, and is idempotent', () => {
+    const oldDate1 = getOffsetDateIso(-10);
+    const oldDate2 = getOffsetDateIso(-8);
+    const recentDate = getOffsetDateIso(-2);
+    const t0 = '2026-12-01T10:00:00.000Z';
+
+    const harness = createGasHarness({
+      turnRows: [
+        ['r1', oldDate1, 'ACME', 'RECLAMOS', 'Juan Old', 'u1', '999111222', 'RECLAMISTA', 'TOMA', '06:00 - 22:00', t0, 'contrata1', 'BT', 'nombres'],
+        ['r2', oldDate1, 'ACME', 'TEKO', 'Ana Old', 'u2', '999111333', 'TEKO', 'CNX AEREA', '07:00 - 23:00', t0, 'contrata1', 'BT', ''],
+        ['r3', oldDate2, 'BETA', 'REPARACIONES', 'Luis Old', 'u3', '999111444', 'REPARACIONES', 'RED', '07:00 - 23:00', t0, 'contrata2', 'BT', ''],
+        ['r4', recentDate, 'ACME', 'RECLAMOS', 'Pedro Recent', 'u4', '999111555', 'RECLAMISTA', 'TOMA', '06:00 - 22:00', t0, 'contrata1', 'BT', ''],
+      ],
+    });
+
+    const res = harness.callArchive(7);
+    expect(res.ok).toBe(true);
+    expect(res.archivedGroups).toBe(2);
+    expect(res.archivedRows).toBe(3);
+    expect(res.remainingRows).toBe(1);
+
+    const archiveSheet = harness.getSheet('Turnos_Historico');
+    expect(archiveSheet).not.toBeNull();
+    const archiveGrid = archiveSheet!.getDataRange().getValues();
+    expect(archiveGrid).toHaveLength(3); // 1 header + 2 (fecha, contratista) rows
+
+    const turnosGrid = harness.turnosSheet.getDataRange().getValues();
+    expect(turnosGrid).toHaveLength(2); // 1 header + 1 recent row
+    expect(turnosGrid[1][0]).toBe('r4');
+
+    // Audit log recorded ARCHIVE_TURNS
+    const auditGrid = harness.auditoriaSheet.getDataRange().getValues();
+    expect(auditGrid.some((r) => r[4] === 'ARCHIVE_TURNS')).toBe(true);
+
+    // Idempotent second run
+    const res2 = harness.callArchive(7);
+    expect(res2.ok).toBe(true);
+    expect(res2.archivedGroups).toBe(0);
+    expect(res2.archivedRows).toBe(0);
+    expect(archiveSheet!.getDataRange().getValues()).toHaveLength(3);
+  });
+
+  it('getTurn transparently reads archived rows including AP extra columns and admin_edited_fields', () => {
+    const oldDate = getOffsetDateIso(-12);
+    const apHeaders = [...TURN_HEADERS, 'dni', 'cargo', 'unidad', 'turno', 'observacion', 'cuadrilla_id'];
+    const harness = createGasHarness({
+      turnHeaders: apHeaders,
+      turnRows: [
+        ['ap1', oldDate, 'APPA', 'AP_CUADRILLAS', 'Carlos AP', '', '987654321', 'POSTES', '', '07:00 - 17:00', '2026-11-28T10:00:00.000Z', 'contrata.appa', 'AP', 'nombres,celular', '44556677', 'JEFE DE CUADRILLA', 'UNI-01', 'DIA', 'Obs test', 'SQ-1'],
+      ],
+    });
+
+    harness.callArchive(7);
+    expect(harness.turnosSheet.getDataRange().getValues()).toHaveLength(1); // only headers left
+
+    const fetched = harness.callGet({
+      action: 'getTurn',
+      fecha: oldDate,
+      contratista: 'APPA',
+      rol: 'CONTRATA',
+    });
+    expect(fetched.ok).toBe(true);
+    const rows = fetched.rows as Array<Record<string, unknown>>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: 'ap1',
+      fecha: oldDate,
+      contratista: 'APPA',
+      grupo: 'AP',
+      nombres: 'Carlos AP',
+      celular: '987654321',
+      dni: '44556677',
+      cargo: 'JEFE DE CUADRILLA',
+      unidad: 'UNI-01',
+      turno: 'DIA',
+      observacion: 'Obs test',
+      cuadrilla_id: 'SQ-1',
+      admin_edited_fields: ['nombres', 'celular'],
+    });
+  });
+
+  it('getTurnsRange seamlessly combines archived and active rows across the 7-day boundary', () => {
+    const oldDate = getOffsetDateIso(-14);
+    const recentDate = getOffsetDateIso(-1);
+    const t0 = '2026-12-01T10:00:00.000Z';
+
+    const harness = createGasHarness({
+      turnRows: [
+        ['old-bt', oldDate, 'ACME', 'RECLAMOS', 'Juan Old', 'u1', '999', 'RECLAMISTA', 'TOMA', '06:00 - 22:00', t0, 'contrata1', 'BT', ''],
+        ['old-mt', oldDate, 'REDES MT', 'RECLAMOS', 'Luis Old MT', 'u2', '888', 'RECLAMISTA', 'SUBESTACION MT', '06:00 - 22:00', t0, 'contrata.mt', 'MT', ''],
+        ['new-bt', recentDate, 'ACME', 'RECLAMOS', 'Pedro New', 'u3', '777', 'RECLAMISTA', 'TOMA', '06:00 - 22:00', t0, 'contrata1', 'BT', ''],
+      ],
+    });
+
+    harness.callArchive(7);
+
+    const allInRange = harness.callGet({
+      action: 'getTurnsRange',
+      fechaInicio: oldDate,
+      fechaFin: recentDate,
+      contratista: 'ALL',
+      rol: 'ADMIN',
+      grupo: 'BT',
+    });
+    expect(allInRange.ok).toBe(true);
+    const btRows = allInRange.rows as Array<Record<string, unknown>>;
+    expect(btRows.map((r) => r.id)).toEqual(['old-bt', 'new-bt']);
+  });
+
+  it('getLastTurn falls back to Turnos_Historico when contrata has no recent rows', () => {
+    const oldDate = getOffsetDateIso(-15);
+    const today = getOffsetDateIso(0);
+    const harness = createGasHarness({
+      turnRows: [
+        ['old-1', oldDate, 'ACME', 'RECLAMOS', 'Juan Last', 'u1', '999', 'RECLAMISTA', 'TOMA', '06:00 - 22:00', '2026-11-25T10:00:00.000Z', 'contrata1', 'BT', ''],
+      ],
+    });
+
+    harness.callArchive(7);
+    const res = harness.callGet({
+      action: 'getLastTurn',
+      fecha: today,
+      contratista: 'ACME',
+    });
+    expect(res.ok).toBe(true);
+    expect(res.sourceDate).toBe(oldDate);
+    const rows = res.rows as Array<Record<string, unknown>>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].nombres).toBe('Juan Last');
+  });
+
+  it('splits large payloads across multiple payload_json_N columns and reassembles losslessly', () => {
+    const oldDate = getOffsetDateIso(-10);
+    const t0 = '2026-12-01T10:00:00.000Z';
+    const turnRows = Array.from({ length: 6 }, (_, i) => [
+      `id-${i + 1}`,
+      oldDate,
+      'ACME',
+      'RECLAMOS',
+      `Trabajador Largo Numero ${i + 1} Con Apellidos`,
+      `USER${i + 1}`,
+      `99900000${i + 1}`,
+      'RECLAMISTA',
+      'TOMA + CNX AEREA',
+      '06:00 - 22:00',
+      t0,
+      'contrata1',
+      'BT',
+      '',
+    ]);
+
+    const harness = createGasHarness({ turnRows });
+    // Force small chunk size (200 chars) to exercise payload_json, payload_json_2, payload_json_3+
+    const res = harness.callArchive(7, 200);
+    expect(res.ok).toBe(true);
+
+    const archiveSheet = harness.getSheet('Turnos_Historico')!;
+    const archiveHeaders = archiveSheet.getDataRange().getValues()[0] as string[];
+    expect(archiveHeaders).toContain('payload_json_3');
+
+    const fetched = harness.callGet({
+      action: 'getTurn',
+      fecha: oldDate,
+      contratista: 'ACME',
+      rol: 'CONTRATA',
+    });
+    const rows = fetched.rows as Array<Record<string, unknown>>;
+    expect(rows).toHaveLength(6);
+    expect(rows.map((r) => r.id)).toEqual(['id-1', 'id-2', 'id-3', 'id-4', 'id-5', 'id-6']);
+  });
+
+  it('restoreArchivedDate moves an archived date back to Turnos_Capacidad and removes it from Turnos_Historico', () => {
+    const oldDate = getOffsetDateIso(-10);
+    const t0 = '2026-12-01T10:00:00.000Z';
+    const harness = createGasHarness({
+      turnRows: [
+        ['r1', oldDate, 'ACME', 'RECLAMOS', 'Juan', 'u1', '999', 'RECLAMISTA', 'TOMA', '06:00 - 22:00', t0, 'contrata1', 'BT', 'nombres'],
+      ],
+    });
+
+    harness.callArchive(7);
+    expect(harness.turnosSheet.getDataRange().getValues()).toHaveLength(1);
+    expect(harness.getSheet('Turnos_Historico')!.getDataRange().getValues()).toHaveLength(2);
+
+    const restoreRes = harness.callRestore(oldDate);
+    expect(restoreRes.ok).toBe(true);
+    expect(restoreRes.restoredGroups).toBe(1);
+    expect(restoreRes.restoredRows).toBe(1);
+
+    expect(harness.turnosSheet.getDataRange().getValues()).toHaveLength(2);
+    expect(harness.getSheet('Turnos_Historico')!.getDataRange().getValues()).toHaveLength(1);
+
+    const triggerRes = harness.callSetupTrigger();
+    expect(triggerRes.ok).toBe(true);
+    expect(harness.triggers).toHaveLength(1);
+    expect(harness.triggers[0].handler).toBe('archiveOldTurns');
   });
 });

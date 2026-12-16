@@ -1,14 +1,29 @@
 /**
  * OperaLog - Backend Google Apps Script para Google Sheets
  * Hojas requeridas: Turnos_Capacidad, Catalogos, Usuarios_Contratas, Auditoria_Cambios
+ * Hoja histórica (auto-creada al archivar): Turnos_Historico
  */
 
 const SHEETS = {
   TURNOS: 'Turnos_Capacidad',
+  HISTORICO: 'Turnos_Historico',
   CATALOGOS: 'Catalogos',
   USUARIOS: 'Usuarios_Contratas',
   AUDITORIA: 'Auditoria_Cambios',
 };
+
+const ARCHIVE_RETENTION_DAYS = 7;
+const ARCHIVE_CHUNK_SIZE = 45000;
+const ARCHIVE_BASE_HEADERS = [
+  'fecha',
+  'contratista',
+  'grupo',
+  'total_filas',
+  'headers_json',
+  'archived_at',
+  'payload_json',
+  'payload_json_2',
+];
 
 const EDITABLE_TURN_FIELDS = [
   'frente',
@@ -59,6 +74,170 @@ function getSheet(name) {
   const sheet = ss.getSheetByName(name);
   if (!sheet) throw new Error('Hoja no encontrada: ' + name);
   return sheet;
+}
+
+function getOptionalSheet(name) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  return ss ? ss.getSheetByName(name) : null;
+}
+
+function getOrCreateArchiveSheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(SHEETS.HISTORICO);
+  if (!sheet) {
+    sheet = ss.insertSheet(SHEETS.HISTORICO);
+    sheet.getRange(1, 1, 1, ARCHIVE_BASE_HEADERS.length).setValues([ARCHIVE_BASE_HEADERS]);
+  }
+  return sheet;
+}
+
+function getCutoffDateIso(retentionDays) {
+  const days = typeof retentionDays === 'number' && retentionDays >= 1
+    ? Math.floor(retentionDays)
+    : ARCHIVE_RETENTION_DAYS;
+  const cutoff = new Date(Date.now() - days * 86400000);
+  return Utilities.formatDate(cutoff, getEffectiveTimeZone(), 'yyyy-MM-dd');
+}
+
+function splitIntoChunks(text, chunkSize) {
+  const str = String(text || '');
+  const size = typeof chunkSize === 'number' && chunkSize >= 100
+    ? Math.floor(chunkSize)
+    : ARCHIVE_CHUNK_SIZE;
+  if (str.length === 0) return [''];
+  const chunks = [];
+  for (let i = 0; i < str.length; i += size) {
+    chunks.push(str.slice(i, i + size));
+  }
+  return chunks;
+}
+
+function getArchivePayloadColIndices(archiveHeaders) {
+  const cols = [];
+  archiveHeaders.forEach((h, idx) => {
+    const name = String(h || '').trim();
+    if (name === 'payload_json') {
+      cols.push({ order: 1, idx });
+    } else if (/^payload_json_(\d+)$/.test(name)) {
+      const m = /^payload_json_(\d+)$/.exec(name);
+      cols.push({ order: Number(m[1]), idx });
+    }
+  });
+  cols.sort((a, b) => a.order - b.order);
+  return cols.map(c => c.idx);
+}
+
+function serializeTurnRowsCompact(rawRows, headers) {
+  const compactHeaders = headers.filter(h => h !== 'fecha' && h !== 'contratista');
+  const headerIndices = compactHeaders.map(h => headers.indexOf(h));
+  const compactRows = rawRows.map(row => {
+    const arr = headerIndices.map(colIdx => {
+      const val = colIdx !== -1 && colIdx < row.length ? row[colIdx] : '';
+      if (val instanceof Date) {
+        return val.toISOString();
+      }
+      return val !== undefined && val !== null ? String(val).trim() : '';
+    });
+    while (arr.length > 0 && arr[arr.length - 1] === '') {
+      arr.pop();
+    }
+    return arr;
+  });
+  return {
+    compactHeaders,
+    payload: JSON.stringify(compactRows),
+  };
+}
+
+function deserializeArchiveRow(archiveRow, archiveHeaders, contrataGroupMap) {
+  const fechaColIdx = archiveHeaders.indexOf('fecha');
+  const contrataColIdx = archiveHeaders.indexOf('contratista');
+  const grupoColIdx = archiveHeaders.indexOf('grupo');
+  const headersJsonColIdx = archiveHeaders.indexOf('headers_json');
+  const payloadColIndices = getArchivePayloadColIndices(archiveHeaders);
+
+  const fecha = fechaColIdx !== -1 ? normalizeDateValue(archiveRow[fechaColIdx]) : '';
+  const contratista = contrataColIdx !== -1 ? String(archiveRow[contrataColIdx] || '').trim() : '';
+  const rowGrupo = grupoColIdx !== -1 ? String(archiveRow[grupoColIdx] || '').trim() : '';
+  const headersRaw = headersJsonColIdx !== -1 ? String(archiveRow[headersJsonColIdx] || '').trim() : '[]';
+  const payloadStr = payloadColIndices
+    .map(idx => (idx < archiveRow.length && archiveRow[idx] !== undefined && archiveRow[idx] !== null
+      ? String(archiveRow[idx])
+      : ''))
+    .join('');
+
+  if (!payloadStr) return [];
+
+  const compactHeaders = JSON.parse(headersRaw);
+  const compactRows = JSON.parse(payloadStr);
+  if (!Array.isArray(compactHeaders) || !Array.isArray(compactRows)) return [];
+
+  return compactRows.map(arr => {
+    const obj = {
+      fecha: fecha,
+      contratista: contratista,
+    };
+    compactHeaders.forEach((h, i) => {
+      const val = Array.isArray(arr) && i < arr.length && arr[i] !== undefined && arr[i] !== null
+        ? String(arr[i]).trim()
+        : '';
+      obj[h] = val;
+    });
+    obj.grupo = normalizeGroup(obj.grupo || rowGrupo, contrataGroupMap[contratista] || 'BT');
+    obj.admin_edited_fields = parseAdminEditedFieldsList(obj.admin_edited_fields);
+    return obj;
+  });
+}
+
+function readArchivedTurns(filterOpts, contrataGroupMap, skipKeys) {
+  const archiveSheet = getOptionalSheet(SHEETS.HISTORICO);
+  if (!archiveSheet) return [];
+  const data = archiveSheet.getDataRange().getValues();
+  if (data.length < 2) return [];
+
+  const archiveHeaders = data[0].map(h => String(h || '').trim());
+  const fechaColIdx = archiveHeaders.indexOf('fecha');
+  const contrataColIdx = archiveHeaders.indexOf('contratista');
+  const grupoColIdx = archiveHeaders.indexOf('grupo');
+  if (fechaColIdx === -1 || contrataColIdx === -1) return [];
+
+  const fechaExact = filterOpts.fecha || '';
+  const fechaInicio = filterOpts.fechaInicio || '';
+  const fechaFin = filterOpts.fechaFin || '';
+  const fechaBefore = filterOpts.fechaBefore || '';
+  const contratista = filterOpts.contratista || '';
+  const rol = filterOpts.rol || 'CONTRATA';
+  const targetGrupo = filterOpts.targetGrupo || 'ALL';
+
+  const result = [];
+  for (let i = 1; i < data.length; i++) {
+    const row = data[i];
+    const rowFecha = normalizeDateValue(row[fechaColIdx]);
+    const rowContrata = String(row[contrataColIdx] || '').trim();
+    if (!rowFecha || !rowContrata) continue;
+
+    if (skipKeys && skipKeys[rowFecha + '||' + rowContrata]) continue;
+    if (fechaExact && rowFecha !== fechaExact) continue;
+    if (fechaInicio && rowFecha < fechaInicio) continue;
+    if (fechaFin && rowFecha > fechaFin) continue;
+    if (fechaBefore && rowFecha >= fechaBefore) continue;
+    if (!(rol === 'ADMIN' && (contratista === 'ALL' || !contratista))) {
+      if (rowContrata !== contratista) continue;
+    }
+
+    const rowGrupo = grupoColIdx !== -1
+      ? normalizeGroup(row[grupoColIdx], contrataGroupMap[rowContrata] || 'BT')
+      : normalizeGroup('', contrataGroupMap[rowContrata] || 'BT');
+    if (targetGrupo !== 'ALL' && !matchesGroup(rowGrupo, targetGrupo)) continue;
+
+    const deserialized = deserializeArchiveRow(row, archiveHeaders, contrataGroupMap);
+    deserialized.forEach(item => {
+      if (targetGrupo === 'ALL' || matchesGroup(item.grupo, targetGrupo)) {
+        result.push(item);
+      }
+    });
+  }
+  return result;
 }
 
 function getEffectiveTimeZone() {
@@ -314,7 +493,16 @@ function doGet(e) {
         if (rol === 'ADMIN' && (contratista === 'ALL' || !contratista)) return true;
         return r.contratista === contratista;
       });
-      return jsonResponse({ ok: true, rows: filtered });
+      const activeKeys = {};
+      filtered.forEach(r => {
+        activeKeys[r.fecha + '||' + r.contratista] = true;
+      });
+      const archived = readArchivedTurns(
+        { fecha, contratista, rol, targetGrupo },
+        contrataGroupMap,
+        activeKeys
+      );
+      return jsonResponse({ ok: true, rows: archived.concat(filtered) });
     }
 
     if (action === 'getTurnsRange') {
@@ -337,22 +525,65 @@ function doGet(e) {
         if (rol === 'ADMIN' && (contratista === 'ALL' || !contratista)) return true;
         return r.contratista === contratista;
       });
-      return jsonResponse({ ok: true, rows: filtered });
+      const activeKeys = {};
+      filtered.forEach(r => {
+        activeKeys[r.fecha + '||' + r.contratista] = true;
+      });
+      const archived = readArchivedTurns(
+        { fechaInicio, fechaFin, contratista, rol, targetGrupo },
+        contrataGroupMap,
+        activeKeys
+      );
+      return jsonResponse({ ok: true, rows: archived.concat(filtered) });
     }
 
     if (action === 'getLastTurn') {
       const fecha = (e.parameter.fecha || '').trim();
       const contratista = (e.parameter.contratista || '').trim();
+      const contrataGroupMap = buildContrataGroupMap(sheetToObjects(SHEETS.USUARIOS));
       const allRows = sheetToObjects(SHEETS.TURNOS).filter(
         r => r.contratista === contratista && r.fecha < fecha
       );
-      if (allRows.length === 0) {
+      let lastActiveDate = null;
+      if (allRows.length > 0) {
+        const dates = [...new Set(allRows.map(r => r.fecha))].sort();
+        lastActiveDate = dates[dates.length - 1];
+      }
+
+      let lastArchivedDate = null;
+      const archiveSheet = getOptionalSheet(SHEETS.HISTORICO);
+      if (archiveSheet) {
+        const archiveData = archiveSheet.getDataRange().getValues();
+        if (archiveData.length >= 2) {
+          const archiveHeaders = archiveData[0].map(h => String(h || '').trim());
+          const aFechaIdx = archiveHeaders.indexOf('fecha');
+          const aContrataIdx = archiveHeaders.indexOf('contratista');
+          if (aFechaIdx !== -1 && aContrataIdx !== -1) {
+            for (let i = 1; i < archiveData.length; i++) {
+              const rFecha = normalizeDateValue(archiveData[i][aFechaIdx]);
+              const rContrata = String(archiveData[i][aContrataIdx] || '').trim();
+              if (rContrata === contratista && rFecha && rFecha < fecha) {
+                if (!lastArchivedDate || rFecha > lastArchivedDate) {
+                  lastArchivedDate = rFecha;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (!lastActiveDate && !lastArchivedDate) {
         return jsonResponse({ ok: true, rows: [], sourceDate: null });
       }
-      const dates = [...new Set(allRows.map(r => r.fecha))].sort();
-      const lastDate = dates[dates.length - 1];
-      const rows = allRows.filter(r => r.fecha === lastDate);
-      return jsonResponse({ ok: true, rows, sourceDate: lastDate });
+      if (lastActiveDate && (!lastArchivedDate || lastActiveDate >= lastArchivedDate)) {
+        const rows = allRows.filter(r => r.fecha === lastActiveDate);
+        return jsonResponse({ ok: true, rows, sourceDate: lastActiveDate });
+      }
+      const archivedRows = readArchivedTurns(
+        { fecha: lastArchivedDate, contratista, rol: 'CONTRATA', targetGrupo: 'ALL' },
+        contrataGroupMap
+      );
+      return jsonResponse({ ok: true, rows: archivedRows, sourceDate: lastArchivedDate });
     }
 
     return jsonResponse({ ok: false, error: 'Acción GET no soportada: ' + action });
@@ -856,6 +1087,441 @@ function doPost(e) {
     return jsonResponse({ ok: false, error: 'Acción POST no soportada: ' + action });
   } catch (err) {
     return jsonResponse({ ok: false, error: err.message });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function archiveOldTurns(retentionDays, chunkSizeOverride) {
+  const days = typeof retentionDays === 'number' && retentionDays >= 1
+    ? Math.floor(retentionDays)
+    : ARCHIVE_RETENTION_DAYS;
+  const chunkSize = typeof chunkSizeOverride === 'number' && chunkSizeOverride >= 100
+    ? Math.floor(chunkSizeOverride)
+    : ARCHIVE_CHUNK_SIZE;
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const cutoffDate = getCutoffDateIso(days);
+    const turnosSheet = getSheet(SHEETS.TURNOS);
+    const data = turnosSheet.getDataRange().getValues();
+    if (data.length < 2) {
+      return {
+        ok: true,
+        cutoffDate,
+        archivedGroups: 0,
+        archivedRows: 0,
+        remainingRows: 0,
+      };
+    }
+
+    const headers = data[0].map(h => String(h || '').trim());
+    const fechaColIdx = headers.indexOf('fecha') !== -1 ? headers.indexOf('fecha') : 1;
+    const contrataColIdx = headers.indexOf('contratista') !== -1 ? headers.indexOf('contratista') : 2;
+    const grupoColIdx = headers.indexOf('grupo');
+    const contrataGroupMap = buildContrataGroupMap(sheetToObjects(SHEETS.USUARIOS));
+
+    const toArchiveRows = [];
+    const toKeepRows = [];
+
+    for (let i = 1; i < data.length; i++) {
+      const row = data[i];
+      const hasContent = row.some(cell => cell !== '' && cell !== null && cell !== undefined);
+      if (!hasContent) continue;
+
+      const normalized = row.slice(0, headers.length);
+      while (normalized.length < headers.length) {
+        normalized.push('');
+      }
+
+      const rowFecha = normalizeDateValue(normalized[fechaColIdx]);
+      if (rowFecha && rowFecha < cutoffDate) {
+        toArchiveRows.push({ row: normalized, fecha: rowFecha });
+      } else {
+        toKeepRows.push(normalized);
+      }
+    }
+
+    if (toArchiveRows.length === 0) {
+      return {
+        ok: true,
+        cutoffDate,
+        archivedGroups: 0,
+        archivedRows: 0,
+        remainingRows: toKeepRows.length,
+      };
+    }
+
+    const groupedMap = {};
+    toArchiveRows.forEach(item => {
+      const contrata = String(item.row[contrataColIdx] || '').trim() || 'SIN_CONTRATISTA';
+      const key = item.fecha + '||' + contrata;
+      if (!groupedMap[key]) {
+        groupedMap[key] = {
+          fecha: item.fecha,
+          contratista: contrata,
+          rows: [],
+        };
+      }
+      groupedMap[key].rows.push(item.row);
+    });
+
+    const sortedKeys = Object.keys(groupedMap).sort();
+    const nowIso = new Date().toISOString();
+    const archiveEntries = [];
+    let maxChunkCount = 2;
+
+    sortedKeys.forEach(key => {
+      const group = groupedMap[key];
+      const { compactHeaders, payload } = serializeTurnRowsCompact(group.rows, headers);
+      const chunks = splitIntoChunks(payload, chunkSize);
+      if (chunks.length > maxChunkCount) {
+        maxChunkCount = chunks.length;
+      }
+      let resolvedGrupo = '';
+      if (grupoColIdx !== -1) {
+        for (let rIdx = 0; rIdx < group.rows.length; rIdx++) {
+          const g = String(group.rows[rIdx][grupoColIdx] || '').trim();
+          if (g) {
+            resolvedGrupo = normalizeGroup(g, contrataGroupMap[group.contratista] || 'BT');
+            break;
+          }
+        }
+      }
+      if (!resolvedGrupo) {
+        resolvedGrupo = contrataGroupMap[group.contratista] || 'BT';
+      }
+      archiveEntries.push({
+        key,
+        fecha: group.fecha,
+        contratista: group.contratista,
+        grupo: resolvedGrupo,
+        totalFilas: group.rows.length,
+        headersJson: JSON.stringify(compactHeaders),
+        archivedAt: nowIso,
+        chunks,
+      });
+    });
+
+    const archiveSheet = getOrCreateArchiveSheet();
+    const existingArchiveData = archiveSheet.getDataRange().getValues();
+    const archiveHeaders = existingArchiveData.length > 0 && existingArchiveData[0].length > 0
+      ? existingArchiveData[0].map(h => String(h || '').trim())
+      : [...ARCHIVE_BASE_HEADERS];
+
+    ARCHIVE_BASE_HEADERS.forEach(h => {
+      if (archiveHeaders.indexOf(h) === -1) {
+        archiveHeaders.push(h);
+      }
+    });
+    for (let c = 2; c <= maxChunkCount; c++) {
+      const colName = 'payload_json_' + c;
+      if (archiveHeaders.indexOf(colName) === -1) {
+        archiveHeaders.push(colName);
+      }
+    }
+
+    const aFechaIdx = archiveHeaders.indexOf('fecha');
+    const aContrataIdx = archiveHeaders.indexOf('contratista');
+    const aGrupoIdx = archiveHeaders.indexOf('grupo');
+    const aTotalIdx = archiveHeaders.indexOf('total_filas');
+    const aHeadersJsonIdx = archiveHeaders.indexOf('headers_json');
+    const aArchivedAtIdx = archiveHeaders.indexOf('archived_at');
+    const payloadColIndices = getArchivePayloadColIndices(archiveHeaders);
+
+    const existingRowIndexByKey = {};
+    const mergedArchiveRows = [];
+    for (let i = 1; i < existingArchiveData.length; i++) {
+      const r = existingArchiveData[i];
+      const hasContent = r.some(cell => cell !== '' && cell !== null && cell !== undefined);
+      if (!hasContent) continue;
+
+      const padded = r.slice(0, archiveHeaders.length);
+      while (padded.length < archiveHeaders.length) {
+        padded.push('');
+      }
+      const rFecha = normalizeDateValue(padded[aFechaIdx]);
+      const rContrata = String(padded[aContrataIdx] || '').trim();
+      if (rFecha) padded[aFechaIdx] = rFecha;
+      if (rFecha && rContrata) {
+        existingRowIndexByKey[rFecha + '||' + rContrata] = mergedArchiveRows.length;
+      }
+      mergedArchiveRows.push(padded);
+    }
+
+    archiveEntries.forEach(entry => {
+      const rowArr = new Array(archiveHeaders.length).fill('');
+      rowArr[aFechaIdx] = entry.fecha;
+      rowArr[aContrataIdx] = entry.contratista;
+      rowArr[aGrupoIdx] = entry.grupo;
+      rowArr[aTotalIdx] = entry.totalFilas;
+      rowArr[aHeadersJsonIdx] = entry.headersJson;
+      rowArr[aArchivedAtIdx] = entry.archivedAt;
+      entry.chunks.forEach((chunkStr, idx) => {
+        if (idx < payloadColIndices.length) {
+          rowArr[payloadColIndices[idx]] = chunkStr;
+        }
+      });
+
+      if (Object.prototype.hasOwnProperty.call(existingRowIndexByKey, entry.key)) {
+        mergedArchiveRows[existingRowIndexByKey[entry.key]] = rowArr;
+      } else {
+        existingRowIndexByKey[entry.key] = mergedArchiveRows.length;
+        mergedArchiveRows.push(rowArr);
+      }
+    });
+
+    const finalArchiveData = [archiveHeaders, ...mergedArchiveRows];
+    if (finalArchiveData.length > 1 && aFechaIdx !== -1) {
+      archiveSheet.getRange(2, aFechaIdx + 1, finalArchiveData.length - 1, 1).setNumberFormat('@');
+    }
+    archiveSheet.getRange(1, 1, finalArchiveData.length, archiveHeaders.length).setValues(finalArchiveData);
+    if (existingArchiveData.length > finalArchiveData.length) {
+      const maxArchiveCols = Math.max(
+        existingArchiveData[0] ? existingArchiveData[0].length : archiveHeaders.length,
+        archiveHeaders.length
+      );
+      archiveSheet.getRange(
+        finalArchiveData.length + 1,
+        1,
+        existingArchiveData.length - finalArchiveData.length,
+        maxArchiveCols
+      ).clearContent();
+    }
+    SpreadsheetApp.flush();
+
+    // Solo después de confirmar el guardado en Turnos_Historico, limpiamos Turnos_Capacidad
+    const finalTurnosData = [headers, ...toKeepRows];
+    const dniColIdx = headers.indexOf('dni');
+    const celularColIdx = headers.indexOf('celular');
+    if (finalTurnosData.length > 1) {
+      if (fechaColIdx !== -1) {
+        turnosSheet.getRange(2, fechaColIdx + 1, finalTurnosData.length - 1, 1).setNumberFormat('@');
+      }
+      if (celularColIdx !== -1) {
+        turnosSheet.getRange(2, celularColIdx + 1, finalTurnosData.length - 1, 1).setNumberFormat('@');
+      }
+      if (dniColIdx !== -1) {
+        turnosSheet.getRange(2, dniColIdx + 1, finalTurnosData.length - 1, 1).setNumberFormat('@');
+      }
+    }
+    turnosSheet.getRange(1, 1, finalTurnosData.length, headers.length).setValues(finalTurnosData);
+    if (data.length > finalTurnosData.length) {
+      const maxCols = Math.max(data[0] ? data[0].length : headers.length, headers.length);
+      turnosSheet.getRange(
+        finalTurnosData.length + 1,
+        1,
+        data.length - finalTurnosData.length,
+        maxCols
+      ).clearContent();
+    }
+    SpreadsheetApp.flush();
+
+    try {
+      const auditSheet = getSheet(SHEETS.AUDITORIA);
+      auditSheet.appendRow([
+        nowIso,
+        'SYSTEM_ARCHIVE',
+        'ALL',
+        cutoffDate,
+        'ARCHIVE_TURNS',
+        toArchiveRows.length + ' filas en ' + archiveEntries.length + ' bloques (< ' + cutoffDate + ')',
+      ]);
+    } catch (auditErr) {
+      // No bloquear la archivación si falla la hoja de auditoría
+    }
+
+    return {
+      ok: true,
+      cutoffDate,
+      archivedGroups: archiveEntries.length,
+      archivedRows: toArchiveRows.length,
+      remainingRows: toKeepRows.length,
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function setupArchiveTrigger() {
+  const existing = ScriptApp.getProjectTriggers();
+  existing.forEach(t => {
+    if (t.getHandlerFunction() === 'archiveOldTurns') {
+      ScriptApp.deleteTrigger(t);
+    }
+  });
+  ScriptApp.newTrigger('archiveOldTurns')
+    .timeBased()
+    .everyDays(1)
+    .atHour(2)
+    .create();
+  return { ok: true, schedule: 'daily at 02:00' };
+}
+
+function restoreArchivedDate(fecha) {
+  const normalizedFecha = normalizeDateValue(fecha);
+  if (!normalizedFecha) {
+    return { ok: false, error: 'Fecha inválida para restaurar.' };
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const archiveSheet = getOptionalSheet(SHEETS.HISTORICO);
+    if (!archiveSheet) {
+      return { ok: true, fecha: normalizedFecha, restoredGroups: 0, restoredRows: 0 };
+    }
+
+    const archiveData = archiveSheet.getDataRange().getValues();
+    if (archiveData.length < 2) {
+      return { ok: true, fecha: normalizedFecha, restoredGroups: 0, restoredRows: 0 };
+    }
+
+    const archiveHeaders = archiveData[0].map(h => String(h || '').trim());
+    const aFechaIdx = archiveHeaders.indexOf('fecha');
+    const aContrataIdx = archiveHeaders.indexOf('contratista');
+    const contrataGroupMap = buildContrataGroupMap(sheetToObjects(SHEETS.USUARIOS));
+
+    const matchingArchiveRows = [];
+    const remainingArchiveRows = [];
+
+    for (let i = 1; i < archiveData.length; i++) {
+      const r = archiveData[i];
+      const hasContent = r.some(cell => cell !== '' && cell !== null && cell !== undefined);
+      if (!hasContent) continue;
+
+      const rFecha = aFechaIdx !== -1 ? normalizeDateValue(r[aFechaIdx]) : '';
+      if (rFecha === normalizedFecha) {
+        matchingArchiveRows.push(r);
+      } else {
+        const padded = r.slice(0, archiveHeaders.length);
+        while (padded.length < archiveHeaders.length) padded.push('');
+        remainingArchiveRows.push(padded);
+      }
+    }
+
+    if (matchingArchiveRows.length === 0) {
+      return { ok: true, fecha: normalizedFecha, restoredGroups: 0, restoredRows: 0 };
+    }
+
+    const turnosSheet = getSheet(SHEETS.TURNOS);
+    const turnosData = turnosSheet.getDataRange().getValues();
+    const turnosHeaders = turnosData.length > 0 && turnosData[0].length > 0
+      ? turnosData[0].map(h => String(h || '').trim())
+      : ['id', 'fecha', 'contratista', 'frente', 'nombres', 'usuario_ssam', 'celular', 'actividad', 'skill', 'horario', 'updated_at', 'updated_by', 'grupo', 'admin_edited_fields'];
+
+    const tFechaIdx = turnosHeaders.indexOf('fecha') !== -1 ? turnosHeaders.indexOf('fecha') : 1;
+    const tContrataIdx = turnosHeaders.indexOf('contratista') !== -1 ? turnosHeaders.indexOf('contratista') : 2;
+
+    const existingActiveKeys = {};
+    const existingTurnosRows = [];
+    for (let i = 1; i < turnosData.length; i++) {
+      const r = turnosData[i];
+      const hasContent = r.some(cell => cell !== '' && cell !== null && cell !== undefined);
+      if (!hasContent) continue;
+      const rFecha = normalizeDateValue(r[tFechaIdx]);
+      const rContrata = String(r[tContrataIdx] || '').trim();
+      if (rFecha === normalizedFecha && rContrata) {
+        existingActiveKeys[rFecha + '||' + rContrata] = true;
+      }
+      existingTurnosRows.push(r);
+    }
+
+    const restoredObjects = [];
+    let restoredGroups = 0;
+
+    matchingArchiveRows.forEach(aRow => {
+      const aContrata = aContrataIdx !== -1 ? String(aRow[aContrataIdx] || '').trim() : '';
+      if (existingActiveKeys[normalizedFecha + '||' + aContrata]) {
+        return;
+      }
+      const objs = deserializeArchiveRow(aRow, archiveHeaders, contrataGroupMap);
+      if (objs.length > 0) {
+        restoredGroups += 1;
+        objs.forEach(o => {
+          Object.keys(o).forEach(k => {
+            if (turnosHeaders.indexOf(k) === -1) {
+              turnosHeaders.push(k);
+            }
+          });
+          restoredObjects.push(o);
+        });
+      }
+    });
+
+    const paddedExisting = existingTurnosRows.map(r => {
+      const copy = r.slice(0, turnosHeaders.length);
+      while (copy.length < turnosHeaders.length) copy.push('');
+      return copy;
+    });
+
+    const restoredRawRows = restoredObjects.map(o =>
+      turnosHeaders.map(h => {
+        if (h === 'admin_edited_fields') {
+          return Array.isArray(o.admin_edited_fields) ? o.admin_edited_fields.join(',') : '';
+        }
+        return o[h] !== undefined && o[h] !== null ? o[h] : '';
+      })
+    );
+
+    const finalTurnosData = [turnosHeaders, ...paddedExisting, ...restoredRawRows];
+    const fechaColIdx = turnosHeaders.indexOf('fecha');
+    const celularColIdx = turnosHeaders.indexOf('celular');
+    const dniColIdx = turnosHeaders.indexOf('dni');
+    if (finalTurnosData.length > 1) {
+      if (fechaColIdx !== -1) {
+        turnosSheet.getRange(2, fechaColIdx + 1, finalTurnosData.length - 1, 1).setNumberFormat('@');
+      }
+      if (celularColIdx !== -1) {
+        turnosSheet.getRange(2, celularColIdx + 1, finalTurnosData.length - 1, 1).setNumberFormat('@');
+      }
+      if (dniColIdx !== -1) {
+        turnosSheet.getRange(2, dniColIdx + 1, finalTurnosData.length - 1, 1).setNumberFormat('@');
+      }
+    }
+    turnosSheet.getRange(1, 1, finalTurnosData.length, turnosHeaders.length).setValues(finalTurnosData);
+    SpreadsheetApp.flush();
+
+    const finalArchiveData = [archiveHeaders, ...remainingArchiveRows];
+    if (finalArchiveData.length > 1 && aFechaIdx !== -1) {
+      archiveSheet.getRange(2, aFechaIdx + 1, finalArchiveData.length - 1, 1).setNumberFormat('@');
+    }
+    archiveSheet.getRange(1, 1, finalArchiveData.length, archiveHeaders.length).setValues(finalArchiveData);
+    if (archiveData.length > finalArchiveData.length) {
+      const maxArchiveCols = Math.max(
+        archiveData[0] ? archiveData[0].length : archiveHeaders.length,
+        archiveHeaders.length
+      );
+      archiveSheet.getRange(
+        finalArchiveData.length + 1,
+        1,
+        archiveData.length - finalArchiveData.length,
+        maxArchiveCols
+      ).clearContent();
+    }
+    SpreadsheetApp.flush();
+
+    try {
+      const auditSheet = getSheet(SHEETS.AUDITORIA);
+      auditSheet.appendRow([
+        new Date().toISOString(),
+        'SYSTEM_RESTORE',
+        'ALL',
+        normalizedFecha,
+        'RESTORE_TURNS',
+        restoredRawRows.length + ' filas restauradas en ' + restoredGroups + ' bloques',
+      ]);
+    } catch (auditErr) {
+      // No bloquear la restauración si falla la hoja de auditoría
+    }
+
+    return {
+      ok: true,
+      fecha: normalizedFecha,
+      restoredGroups,
+      restoredRows: restoredRawRows.length,
+    };
   } finally {
     lock.releaseLock();
   }
