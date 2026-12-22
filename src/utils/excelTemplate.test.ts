@@ -323,13 +323,12 @@ describe('excelTemplate', () => {
     expect((recSheet.getRow(1).values as Array<string | undefined>).slice(1)).toEqual([
       'Nombres',
       'DNI',
-      'Usuario SSAM',
       'Celular',
       'Skill',
       'Horario',
     ]);
     expect(recSheet.getColumn(2).numFmt).toBe('@');
-    recSheet.addRow(['Juan Perez', '01234567', 'JPEREZ', '999111222', 'RECLAMO_DOMICILIARIO', '07:00 - 15:00']);
+    recSheet.addRow(['Juan Perez', '01234567', '999111222', 'RECLAMO_DOMICILIARIO', '07:00 - 15:00']);
 
     const singleBuf = (await singleWb.xlsx.writeBuffer()) as ArrayBuffer;
     const parsedSingle = parseExcelWorkbook(
@@ -342,7 +341,7 @@ describe('excelTemplate', () => {
     expect(parsedSingle[0]).toMatchObject({
       nombres: 'Juan Perez',
       dni: '01234567',
-      usuario_ssam: 'JPEREZ',
+      usuario_ssam: '',
       celular: '999111222',
       skill: 'RECLAMO_DOMICILIARIO',
       horario: '07:00 - 15:00',

@@ -67,6 +67,21 @@ export function isValidDni(raw?: string | null): boolean {
   return clean.length >= 8 && clean.length <= 12;
 }
 
+export type StaffSapDirectory = Record<string, string>;
+
+export function isAutoSsamContrata(contratista?: string | null): boolean {
+  return isDniContrata(contratista);
+}
+
+export function resolveStaffSsam(
+  dni: string | undefined | null,
+  directory?: StaffSapDirectory | null,
+): string {
+  const clean = String(dni ?? '').trim();
+  if (!clean || !directory) return '';
+  return String(directory[clean] ?? '').trim();
+}
+
 export function inferTurnoFromHorario(horario: string): 'DIA' | 'NOCHE' | '' {
   const match = /^\s*(\d{1,2}):\d{2}/.exec(String(horario ?? ''));
   if (!match) return '';

@@ -27,7 +27,6 @@ export function parseExcelPaste(
         const [
           nombres = '',
           dni = '',
-          usuario_ssam = '',
           celular = '',
           skill = '',
           horario = '',
@@ -39,7 +38,7 @@ export function parseExcelPaste(
           frente: front.id,
           nombres,
           dni,
-          usuario_ssam,
+          usuario_ssam: '',
           celular,
           actividad: front.fixedActivity ?? '',
           skill,

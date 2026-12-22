@@ -107,9 +107,17 @@ export function getTemplateColumns(
     : [];
 
   if (front.hasSsam) {
+    if (options?.includeDni) {
+      return [
+        { key: 'nombres', header: 'Nombres', width: 32 },
+        ...dniCols,
+        { key: 'celular', header: 'Celular', width: 15 },
+        { key: 'skill', header: 'Skill', width: 24 },
+        { key: 'horario', header: 'Horario', width: 22 },
+      ];
+    }
     return [
       { key: 'nombres', header: 'Nombres', width: 32 },
-      ...dniCols,
       { key: 'usuario_ssam', header: 'Usuario SSAM', width: 18 },
       { key: 'celular', header: 'Celular', width: 15 },
       { key: 'skill', header: 'Skill', width: 24 },

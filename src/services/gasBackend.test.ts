@@ -143,6 +143,7 @@ function createGasHarness(options?: {
   userRows?: unknown[][];
   auditRows?: unknown[][];
   catalogRows?: unknown[][];
+  staffRows?: unknown[][];
   tryLockResult?: boolean;
   spreadsheetTimeZone?: string;
   scriptTimeZone?: string;
@@ -183,6 +184,10 @@ function createGasHarness(options?: {
       ],
       ...(options?.archiveRows ?? []),
     ]);
+  }
+
+  if (options?.staffRows) {
+    sheets.Maestro_Personal = new MockSheet(options.staffRows);
   }
 
   const lock = {
@@ -1051,5 +1056,98 @@ describe('Supervisores PLUZ backend (Sup_Config, Sup_Perfiles, Sup_Programacion,
       grupo: 'AP',
     });
     expect((afterDeact.profiles as Array<Record<string, unknown>>)[0].activo).toBe(false);
+  });
+
+  it('serves getStaffDirectory and auto-populates usuario_ssam for ALFACO across all fronts on saveTurn', () => {
+    const today = formatDateIso(new Date());
+    const harness = createGasHarness({
+      userRows: [
+        ['alfaco.user', '1234', 'CONTRATA', 'ALFACO', 'ALFACO', 'TRUE', 'BT', 'FALSE'],
+        ['alfa.user', '1234', 'CONTRATA', 'ALFA', 'ALFA', 'TRUE', 'BT', 'FALSE'],
+      ],
+      staffRows: [
+        ['contratista', 'dni', 'usuario_sap', 'nombres', 'rol', 'estado_fsm', 'activo'],
+        ['ALFACO', '40610898', 'C406108982', 'RAUL MANZANEDA', 'Jefe cuadrilla', 'Activo', 'TRUE'],
+        ['ALFACO', '43978981', 'C439789812', 'EDGAR VASQUEZ', 'Planificador', 'Inactivo', 'TRUE'],
+        ['ALFACO', '11112222', 'C111122220', 'BAJA USER', 'Jefe cuadrilla', 'Activo', 'FALSE'],
+      ],
+    });
+
+    const dirRes = harness.callGet({ action: 'getStaffDirectory', contratista: 'ALFACO' });
+    expect(dirRes.ok).toBe(true);
+    expect(dirRes.directory).toEqual({
+      '40610898': 'C406108982',
+      '43978981': 'C439789812',
+    });
+
+    const saveRes = harness.callPost({
+      action: 'saveTurn',
+      rol: 'CONTRATA',
+      usuario: 'alfaco.user',
+      contratista: 'ALFACO',
+      fecha: today,
+      rows: [
+        {
+          id: 'r1',
+          frente: 'RECLAMOS',
+          nombres: 'Raul',
+          dni: '40610898',
+          usuario_ssam: 'SPOOFED',
+          celular: '999',
+          actividad: 'RECLAMISTA',
+          skill: 'TOMA',
+          horario: '07:00 - 15:00',
+        },
+        {
+          id: 'r2',
+          frente: 'COORDINADORES',
+          nombres: 'Edgar',
+          dni: '43978981',
+          usuario_ssam: 'SPOOFED2',
+          celular: '998',
+          actividad: '',
+          skill: '',
+          horario: '07:00 - 15:00',
+        },
+        {
+          id: 'r3',
+          frente: 'RECLAMOS',
+          nombres: 'Nuevo',
+          dni: '99998888',
+          usuario_ssam: 'MANUAL',
+          celular: '997',
+          actividad: 'RECLAMISTA',
+          skill: 'TOMA',
+          horario: '07:00 - 15:00',
+        },
+      ],
+    });
+    expect(saveRes.ok).toBe(true);
+    const savedRows = saveRes.rows as Array<Record<string, unknown>>;
+    expect(savedRows.find((r) => r.id === 'r1')?.usuario_ssam).toBe('C406108982');
+    expect(savedRows.find((r) => r.id === 'r2')?.usuario_ssam).toBe('C439789812');
+    expect(savedRows.find((r) => r.id === 'r3')?.usuario_ssam).toBe('');
+
+    const alfaSave = harness.callPost({
+      action: 'saveTurn',
+      rol: 'CONTRATA',
+      usuario: 'alfa.user',
+      contratista: 'ALFA',
+      fecha: today,
+      rows: [
+        {
+          id: 'a1',
+          frente: 'RECLAMOS',
+          nombres: 'Alfa Tech',
+          usuario_ssam: 'ALFA_MANUAL',
+          celular: '900',
+          actividad: 'RECLAMISTA',
+          skill: 'TOMA',
+          horario: '07:00 - 15:00',
+        },
+      ],
+    });
+    expect(alfaSave.ok).toBe(true);
+    expect((alfaSave.rows as Array<Record<string, unknown>>)[0].usuario_ssam).toBe('ALFA_MANUAL');
   });
 });

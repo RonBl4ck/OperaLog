@@ -792,4 +792,88 @@ describe('OperationsTab cache persistence across tab switches', () => {
       expect(saveTurnSpy).toHaveBeenCalledTimes(1);
     });
   });
+
+  it('auto-populates read-only Usuario SSAM from staff directory for ALFACO across fronts and shows "No encontrado en SAP" when missing', async () => {
+    const alfacoUser: UserSession = {
+      usuario: 'alfaco.user',
+      rol: 'CONTRATA',
+      contratista: 'ALFACO',
+      nombre_mostrar: 'ALFACO Operador',
+      grupo: 'BT',
+    };
+    const initialRows: TurnRow[] = [
+      {
+        id: 'alf-rec-1',
+        fecha: todayIso,
+        contratista: 'ALFACO',
+        frente: 'RECLAMOS',
+        nombres: 'Raul Manzaneda',
+        dni: '40610898',
+        usuario_ssam: '',
+        celular: '907797686',
+        actividad: 'RECLAMISTA',
+        skill: 'TOMA',
+        horario: '07:00 - 15:00',
+      },
+      {
+        id: 'alf-coord-2',
+        fecha: todayIso,
+        contratista: 'ALFACO',
+        frente: 'COORDINADORES',
+        nombres: 'Edgar Vasquez',
+        dni: '',
+        usuario_ssam: '',
+        celular: '907886594',
+        actividad: '',
+        skill: '',
+        horario: '07:00 - 15:00',
+      },
+    ];
+
+    vi.spyOn(gasClient, 'getTurn').mockResolvedValue(initialRows);
+    vi.spyOn(gasClient, 'getStaffDirectory').mockResolvedValue({
+      '40610898': 'C406108982',
+      '43978981': 'C439789812',
+    });
+    const saveTurnSpy = vi.spyOn(gasClient, 'saveTurn').mockResolvedValue({
+      ok: true,
+      savedCount: 2,
+      rows: initialRows,
+    });
+
+    render(
+      <OperationsTab
+        user={alfacoUser}
+        catalogs={[]}
+        initialFecha={todayIso}
+        onToast={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('auto-ssam-value').textContent).toBe('C406108982');
+    });
+
+    // Editable SSAM input must NOT exist for ALFACO
+    expect(screen.queryByPlaceholderText('Usuario SSAM')).toBeNull();
+
+    // Unknown DNI shows "No encontrado en SAP" and still allows saving
+    const recDniInput = screen.getByLabelText('DNI fila 1 de Reclamos');
+    fireEvent.change(recDniInput, { target: { value: '99998888' } });
+    await waitFor(() => {
+      expect(screen.getByText('No encontrado en SAP')).toBeTruthy();
+    });
+
+    // Match on Coordinadores populates usuario_ssam even without visible SSAM column
+    const coordDniInput = screen.getByLabelText('DNI fila 1 de Coordinadores');
+    fireEvent.change(coordDniInput, { target: { value: '43978981' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Guardar Turno/i }));
+    await waitFor(() => {
+      expect(saveTurnSpy).toHaveBeenCalledTimes(1);
+    });
+    const sentRows = saveTurnSpy.mock.calls[0][0].rows;
+    expect(sentRows.find((r) => r.id === 'alf-rec-1')?.usuario_ssam).toBe('');
+    expect(sentRows.find((r) => r.id === 'alf-coord-2')?.usuario_ssam).toBe('C439789812');
+  });
 });

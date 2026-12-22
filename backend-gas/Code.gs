@@ -14,6 +14,7 @@ const SHEETS = {
   SUP_PROGRAMACION: 'Sup_Programacion',
   SUP_GUARDIAS: 'Sup_Guardias',
   SUP_CONFIG: 'Sup_Config',
+  MAESTRO_PERSONAL: 'Maestro_Personal',
 };
 
 const SUP_PERFILES_HEADERS = [
@@ -315,6 +316,49 @@ function loadSupScheduleForRange(fechaInicio, fechaFin, targetGrupo) {
 function getOptionalSheet(name) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   return ss ? ss.getSheetByName(name) : null;
+}
+
+function loadStaffSapMap(contratista) {
+  const sheet = getOptionalSheet(SHEETS.MAESTRO_PERSONAL);
+  if (!sheet) {
+    return { exists: false, map: {} };
+  }
+  const data = sheet.getDataRange().getValues();
+  if (!data || data.length < 2) {
+    return { exists: true, map: {} };
+  }
+  const headers = data[0].map(h => String(h || '').trim().toLowerCase().replace(/\s+/g, '_'));
+  const dniIdx = headers.indexOf('dni');
+  const sapIdx = headers.indexOf('usuario_sap') !== -1
+    ? headers.indexOf('usuario_sap')
+    : headers.indexOf('usuario_ssam');
+  const contrataIdx = headers.indexOf('contratista');
+  const activoIdx = headers.indexOf('activo');
+
+  if (dniIdx === -1 || sapIdx === -1) {
+    return { exists: true, map: {} };
+  }
+
+  const targetContrata = String(contratista || '').trim().toUpperCase();
+  const map = {};
+  for (let i = 1; i < data.length; i++) {
+    const row = data[i];
+    if (activoIdx !== -1 && String(row[activoIdx] || '').trim().toUpperCase() === 'FALSE') {
+      continue;
+    }
+    if (contrataIdx !== -1 && targetContrata) {
+      const rowContrata = String(row[contrataIdx] || '').trim().toUpperCase();
+      if (rowContrata && rowContrata !== targetContrata) {
+        continue;
+      }
+    }
+    const cleanDni = String(row[dniIdx] || '').trim();
+    const cleanSap = String(row[sapIdx] || '').trim();
+    if (cleanDni && cleanSap && !Object.prototype.hasOwnProperty.call(map, cleanDni)) {
+      map[cleanDni] = cleanSap;
+    }
+  }
+  return { exists: true, map };
 }
 
 function getOrCreateArchiveSheet() {
@@ -704,6 +748,12 @@ function doGet(e) {
       });
     }
 
+    if (action === 'getStaffDirectory') {
+      const contratista = String(e.parameter.contratista || '').trim().toUpperCase();
+      const { map } = loadStaffSapMap(contratista);
+      return jsonResponse({ ok: true, directory: map });
+    }
+
     if (action === 'getAllCatalogs') {
       const targetGrupo = e.parameter.grupo ? normalizeGroup(e.parameter.grupo, 'ALL') : 'ALL';
       const catalogs = sheetToObjects(SHEETS.CATALOGOS)
@@ -1031,15 +1081,23 @@ function doPost(e) {
         ? rows.filter(item => scopedFronts.indexOf(String(item.frente || '').trim().toUpperCase()) !== -1)
         : rows;
 
+      const staffLookup = String(contratista || '').trim().toUpperCase() === 'ALFACO'
+        ? loadStaffSapMap('ALFACO')
+        : null;
+
       const newRows = rowsToWrite.map((item, idx) => {
         const rowId = item.id || `${normalizedFecha}_${contratista}_${item.frente}_${idx + 1}`;
+        const cleanDni = String(item.dni || '').trim();
+        const resolvedSsam = staffLookup && staffLookup.exists
+          ? (cleanDni && staffLookup.map[cleanDni] ? staffLookup.map[cleanDni] : '')
+          : (item.usuario_ssam || '');
         const fieldMap = {
           id: rowId,
           fecha: normalizedFecha,
           contratista: contratista,
           frente: item.frente || '',
           nombres: item.nombres || '',
-          usuario_ssam: item.usuario_ssam || '',
+          usuario_ssam: resolvedSsam,
           celular: item.celular || '',
           actividad: item.actividad || '',
           skill: item.skill || '',

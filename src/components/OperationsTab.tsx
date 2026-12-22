@@ -21,10 +21,13 @@ import {
   FrontType,
   getActiveFrontConfigs,
   getGroupSchema,
+  isAutoSsamContrata,
   isDniRequiredForFront,
   isValidDni,
   matchesGroupCatalog,
   normalizeGroup,
+  resolveStaffSsam,
+  StaffSapDirectory,
   ToastMessage,
   TurnRow,
   UserGroupScope,
@@ -33,6 +36,7 @@ import {
 import {
   computeFrontVersions,
   getLastTurn,
+  getStaffDirectory,
   getTodayIsoDate,
   getTurn,
   isPastIsoDate,
@@ -121,6 +125,7 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
   const [loadingTurn, setLoadingTurn] = useState<boolean>(false);
   const [cloning, setCloning] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
+  const [staffSapDirectory, setStaffSapDirectory] = useState<StaffSapDirectory>({});
   const generalFileInputRef = useRef<HTMLInputElement | null>(null);
   const isPastDate = isPastIsoDate(fecha);
 
@@ -145,6 +150,38 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
   );
 
   const isApSchema = getGroupSchema(activeGroup) === 'AP';
+
+  useEffect(() => {
+    let active = true;
+    if (!isAutoSsamContrata(contratista)) {
+      setStaffSapDirectory({});
+      return;
+    }
+    void getStaffDirectory(contratista)
+      .then((dir) => {
+        if (active) setStaffSapDirectory(dir);
+      })
+      .catch(() => {
+        if (active) setStaffSapDirectory({});
+      });
+    return () => {
+      active = false;
+    };
+  }, [contratista]);
+
+  const applyAutoSsam = useCallback(
+    (targetRows: TurnRow[], dir: StaffSapDirectory): TurnRow[] => {
+      if (!isAutoSsamContrata(contratista) || Object.keys(dir).length === 0) {
+        return targetRows;
+      }
+      return targetRows.map((row) =>
+        isDniRequiredForFront(contratista, row.frente)
+          ? { ...row, usuario_ssam: resolveStaffSsam(row.dni, dir) }
+          : row,
+      );
+    },
+    [contratista],
+  );
 
   // Keep non-admin locked to their contratista
   useEffect(() => {
@@ -327,8 +364,9 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
 
       setRows((prev) => {
         const preserved = prev.filter((r) => !updatedFrontIds.includes(r.frente));
-        const incoming = updatedFrontIds.flatMap(
-          (frontId) => parsedByFront[frontId] ?? [],
+        const incoming = applyAutoSsam(
+          updatedFrontIds.flatMap((frontId) => parsedByFront[frontId] ?? []),
+          staffSapDirectory,
         );
         return [...preserved, ...incoming];
       });
@@ -386,7 +424,7 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
         });
         return;
       }
-      setRows(cloned);
+      setRows(applyAutoSsam(cloned, staffSapDirectory));
       setDirtyFronts((prev) => {
         const next = new Set(prev);
         for (const front of activeFronts) {
@@ -426,6 +464,11 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
       )
     ) {
       return;
+    }
+    if (isAutoSsamContrata(contratista)) {
+      void getStaffDirectory(contratista, { forceRefresh: true })
+        .then((dir) => setStaffSapDirectory(dir))
+        .catch(() => setStaffSapDirectory({}));
     }
     void loadTurn(true);
   };
@@ -519,16 +562,19 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
 
     setSaving(true);
     try {
-      const normalized = nonEmptyRows.map((row) => {
-        const cfg = FRONT_CONFIGS.find((c) => c.id === row.frente);
-        return {
-          ...row,
-          fecha,
-          contratista,
-          actividad: cfg?.fixedActivity ?? row.actividad,
-          ...(row.dni !== undefined ? { dni: String(row.dni).trim() } : {}),
-        };
-      });
+      const normalized = applyAutoSsam(
+        nonEmptyRows.map((row) => {
+          const cfg = FRONT_CONFIGS.find((c) => c.id === row.frente);
+          return {
+            ...row,
+            fecha,
+            contratista,
+            actividad: cfg?.fixedActivity ?? row.actividad,
+            ...(row.dni !== undefined ? { dni: String(row.dni).trim() } : {}),
+          };
+        }),
+        staffSapDirectory,
+      );
 
       const scopedFronts = dirtyFronts.size > 0 ? Array.from(dirtyFronts) : undefined;
       const rowsToSend = scopedFronts
@@ -892,6 +938,7 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
               catalogs={groupCatalogs}
               readOnly={isPastDate}
               hasUnsavedChanges={dirtyFronts.has(front.id)}
+              staffSapDirectory={staffSapDirectory}
               onChangeRows={handleFrontRowsChange}
               onPasteSuccess={(count, frontLabel) =>
                 onToast({

@@ -6,6 +6,7 @@ import {
   EditableTurnField,
   FrontType,
   OperalogGroup,
+  StaffSapDirectory,
   TurnRow,
   UserGroupScope,
   UserSession,
@@ -33,7 +34,13 @@ const STORAGE_KEYS = {
   SESSION_CATALOGS: 'operalog_cache_catalogs_v2',
   SESSION_CONTRATAS: 'operalog_cache_contratas_v2',
   SESSION_CONTRATAS_META: 'operalog_cache_contratas_meta_v2',
+  SESSION_STAFF_DIR: 'operalog_cache_staff_dir_v1',
 } as const;
+
+const DEMO_ALFACO_STAFF_DIRECTORY: StaffSapDirectory = {
+  '40610898': 'C406108982',
+  '43978981': 'C439789812',
+};
 
 interface DemoUserRecord extends UserSession {
   pin: string;
@@ -415,9 +422,64 @@ export function clearSessionDataCache(): void {
     sessionStorage.removeItem(STORAGE_KEYS.SESSION_CATALOGS);
     sessionStorage.removeItem(STORAGE_KEYS.SESSION_CONTRATAS);
     sessionStorage.removeItem(STORAGE_KEYS.SESSION_CONTRATAS_META);
+    sessionStorage.removeItem(`${STORAGE_KEYS.SESSION_STAFF_DIR}_ALFACO`);
   } catch {
     // Ignore sessionStorage errors
   }
+}
+
+export async function getStaffDirectory(
+  contratista: string,
+  options?: GasReadOptions,
+): Promise<StaffSapDirectory> {
+  const key = String(contratista ?? '').trim().toUpperCase();
+  if (!key) return {};
+
+  if (isDemoMode()) {
+    return key === 'ALFACO' ? { ...DEMO_ALFACO_STAFF_DIRECTORY } : {};
+  }
+
+  const cacheKey = `${STORAGE_KEYS.SESSION_STAFF_DIR}_${key}`;
+  if (!options?.forceRefresh) {
+    try {
+      const cached = sessionStorage.getItem(cacheKey);
+      if (cached) {
+        const parsed = JSON.parse(cached) as StaffSapDirectory;
+        if (parsed && typeof parsed === 'object') {
+          return parsed;
+        }
+      }
+    } catch {
+      // Ignore sessionStorage read error
+    }
+  }
+
+  const res = await gasGet<StaffSapDirectory | { directory?: StaffSapDirectory }>(
+    'getStaffDirectory',
+    { contratista: key },
+  );
+  const raw =
+    res && typeof res === 'object' && 'directory' in res && res.directory
+      ? res.directory
+      : (res as StaffSapDirectory);
+
+  const normalized: StaffSapDirectory = {};
+  if (raw && typeof raw === 'object') {
+    for (const [dni, sap] of Object.entries(raw)) {
+      const cleanDni = String(dni ?? '').trim();
+      const cleanSap = String(sap ?? '').trim();
+      if (cleanDni && cleanSap) {
+        normalized[cleanDni] = cleanSap;
+      }
+    }
+  }
+
+  try {
+    sessionStorage.setItem(cacheKey, JSON.stringify(normalized));
+  } catch {
+    // Ignore sessionStorage write error
+  }
+  return normalized;
 }
 
 export function readCachedCatalogs(

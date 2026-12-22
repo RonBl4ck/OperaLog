@@ -97,14 +97,14 @@ describe('parseExcelPaste', () => {
     const alfacoMeta = { fecha: '2026-12-22', contratista: 'ALFACO' };
 
     const reclamos = parseExcelPaste(
-      'Juan Perez\t01234567\tjperez\t999111222\tTOMA\t07:00 - 15:00',
+      'Juan Perez\t01234567\t999111222\tTOMA\t07:00 - 15:00',
       getFront('RECLAMOS'),
       alfacoMeta,
     );
     expect(reclamos[0]).toMatchObject({
       nombres: 'Juan Perez',
       dni: '01234567',
-      usuario_ssam: 'jperez',
+      usuario_ssam: '',
       celular: '999111222',
       actividad: 'RECLAMISTA',
       skill: 'TOMA',

@@ -4,9 +4,12 @@ import {
   CatalogItem,
   FrontConfig,
   FrontType,
+  StaffSapDirectory,
   TurnRow,
+  isAutoSsamContrata,
   isDniRequiredForFront,
   isValidDni,
+  resolveStaffSsam,
 } from '../types/operalog';
 import { createEmptyTurnRow } from '../services/gasClient';
 import { parseExcelPaste } from '../utils/pasteParser';
@@ -20,6 +23,7 @@ interface FrontGridSectionProps {
   catalogs: CatalogItem[];
   readOnly?: boolean;
   hasUnsavedChanges?: boolean;
+  staffSapDirectory?: StaffSapDirectory;
   onChangeRows: (frontId: FrontType, updatedRows: TurnRow[]) => void;
   onPasteSuccess?: (count: number, frontLabel: string) => void;
   onExcelImportSuccess?: (count: number, frontLabel: string) => void;
@@ -47,6 +51,7 @@ export const FrontGridSection: React.FC<FrontGridSectionProps> = ({
   catalogs,
   readOnly = false,
   hasUnsavedChanges = false,
+  staffSapDirectory,
   onChangeRows,
   onPasteSuccess,
   onExcelImportSuccess,
@@ -99,6 +104,10 @@ export const FrontGridSection: React.FC<FrontGridSectionProps> = ({
 
   const showActivityColumn = front.hasActivityDropdown || front.fixedActivity !== null;
   const requireDni = isDniRequiredForFront(contratista, front.id);
+  const autoSsam = isAutoSsamContrata(contratista);
+  const hasDirectory = Boolean(
+    staffSapDirectory && Object.keys(staffSapDirectory).length > 0,
+  );
 
   const handleAddRow = () => {
     if (readOnly) return;
@@ -128,7 +137,19 @@ export const FrontGridSection: React.FC<FrontGridSectionProps> = ({
     if (readOnly) return;
     onChangeRows(
       front.id,
-      rows.map((r) => (r.id === rowId ? { ...r, [field]: value } : r)),
+      rows.map((r) => {
+        if (r.id !== rowId) return r;
+        if (field === 'dni' && autoSsam) {
+          return {
+            ...r,
+            dni: value,
+            usuario_ssam: hasDirectory
+              ? resolveStaffSsam(value, staffSapDirectory)
+              : r.usuario_ssam,
+          };
+        }
+        return { ...r, [field]: value };
+      }),
     );
   };
 
@@ -154,6 +175,14 @@ export const FrontGridSection: React.FC<FrontGridSectionProps> = ({
     const parsedRows = parseExcelPaste(text, front, { fecha, contratista });
     if (parsedRows.length === 0) return;
 
+    const normalizedParsedRows =
+      autoSsam && hasDirectory
+        ? parsedRows.map((r) => ({
+            ...r,
+            usuario_ssam: resolveStaffSsam(r.dni, staffSapDirectory),
+          }))
+        : parsedRows;
+
     const currentRow = rows[rowIndex];
     const shouldReplaceCurrent = currentRow && isRowBlank(currentRow, front.fixedActivity);
 
@@ -162,8 +191,8 @@ export const FrontGridSection: React.FC<FrontGridSectionProps> = ({
       : rows.slice(0, rowIndex + 1);
     const after = rows.slice(rowIndex + 1);
 
-    onChangeRows(front.id, [...before, ...parsedRows, ...after]);
-    onPasteSuccess?.(parsedRows.length, front.label);
+    onChangeRows(front.id, [...before, ...normalizedParsedRows, ...after]);
+    onPasteSuccess?.(normalizedParsedRows.length, front.label);
   };
 
   const handleDownloadTemplate = () => {
@@ -195,11 +224,19 @@ export const FrontGridSection: React.FC<FrontGridSectionProps> = ({
         return;
       }
 
-      onChangeRows(front.id, parsedRows);
+      const normalizedParsedRows =
+        autoSsam && hasDirectory
+          ? parsedRows.map((r) => ({
+              ...r,
+              usuario_ssam: resolveStaffSsam(r.dni, staffSapDirectory),
+            }))
+          : parsedRows;
+
+      onChangeRows(front.id, normalizedParsedRows);
       if (collapsed) {
         setCollapsed(false);
       }
-      onExcelImportSuccess?.(parsedRows.length, front.label);
+      onExcelImportSuccess?.(normalizedParsedRows.length, front.label);
     } catch (err) {
       onExcelImportError?.(
         err instanceof Error ? err.message : 'No se pudo leer el archivo Excel.',
@@ -411,16 +448,47 @@ export const FrontGridSection: React.FC<FrontGridSectionProps> = ({
 
                       {front.hasSsam && (
                         <td className="py-1.5 px-2">
-                          <input
-                            type="text"
-                            value={row.usuario_ssam}
-                            disabled={readOnly}
-                            placeholder={readOnly ? '' : 'Usuario SSAM'}
-                            onChange={(e) =>
-                              handleFieldChange(row.id, 'usuario_ssam', e.target.value)
-                            }
-                            className={`${inputBaseClass} border-slate-200`}
-                          />
+                          {autoSsam ? (
+                            (() => {
+                              const cleanDni = String(row.dni ?? '').trim();
+                              const resolvedSsam = hasDirectory
+                                ? resolveStaffSsam(cleanDni, staffSapDirectory)
+                                : String(row.usuario_ssam ?? '').trim();
+                              if (resolvedSsam) {
+                                return (
+                                  <span
+                                    data-testid="auto-ssam-value"
+                                    className="inline-flex w-full items-center rounded border border-slate-200 bg-slate-100 px-2.5 py-1.5 font-mono text-xs font-medium text-slate-800"
+                                  >
+                                    {resolvedSsam}
+                                  </span>
+                                );
+                              }
+                              if (cleanDni.length > 0) {
+                                return (
+                                  <span className="inline-flex items-center rounded border border-amber-200 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800">
+                                    No encontrado en SAP
+                                  </span>
+                                );
+                              }
+                              return (
+                                <span className="text-xs italic text-slate-400">
+                                  Automático por DNI
+                                </span>
+                              );
+                            })()
+                          ) : (
+                            <input
+                              type="text"
+                              value={row.usuario_ssam}
+                              disabled={readOnly}
+                              placeholder={readOnly ? '' : 'Usuario SSAM'}
+                              onChange={(e) =>
+                                handleFieldChange(row.id, 'usuario_ssam', e.target.value)
+                              }
+                              className={`${inputBaseClass} border-slate-200`}
+                            />
+                          )}
                         </td>
                       )}
 
