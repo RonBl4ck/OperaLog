@@ -40,6 +40,33 @@ export function getGroupSchema(grupo?: UserGroupScope | null): GroupSchema {
 
 export const AP_INDIVIDUAL_CARGOS = ['SUPERVISOR', 'COORDINADOR', 'DESPACHO'] as const;
 
+export const DNI_REQUIRED_CONTRATAS = new Set<string>(['ALFACO']);
+
+export const DNI_REQUIRED_FRONTS = new Set<FrontType>([
+  'COORDINADORES',
+  'LOCALIZADORES',
+  'DESPACHADORES',
+  'RECLAMOS',
+  'TEKO',
+  'REPARACIONES',
+]);
+
+export function isDniContrata(contratista?: string | null): boolean {
+  return DNI_REQUIRED_CONTRATAS.has(String(contratista ?? '').trim().toUpperCase());
+}
+
+export function isDniRequiredForFront(
+  contratista: string | undefined | null,
+  frontId: FrontType,
+): boolean {
+  return isDniContrata(contratista) && DNI_REQUIRED_FRONTS.has(frontId);
+}
+
+export function isValidDni(raw?: string | null): boolean {
+  const clean = String(raw ?? '').trim();
+  return clean.length >= 8 && clean.length <= 12;
+}
+
 export function inferTurnoFromHorario(horario: string): 'DIA' | 'NOCHE' | '' {
   const match = /^\s*(\d{1,2}):\d{2}/.exec(String(horario ?? ''));
   if (!match) return '';

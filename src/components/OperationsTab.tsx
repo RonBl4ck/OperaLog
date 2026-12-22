@@ -21,6 +21,8 @@ import {
   FrontType,
   getActiveFrontConfigs,
   getGroupSchema,
+  isDniRequiredForFront,
+  isValidDni,
   matchesGroupCatalog,
   normalizeGroup,
   ToastMessage,
@@ -489,6 +491,30 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
         }
         return;
       }
+      if (isDniRequiredForFront(contratista, row.frente) && !isValidDni(row.dni)) {
+        const cleanDni = String(row.dni ?? '').trim();
+        const message =
+          cleanDni === ''
+            ? `Falta ingresar DNI en ${cfg?.label ?? row.frente} (${row.nombres || 'fila sin nombre'}).`
+            : `DNI inválido en ${cfg?.label ?? row.frente} (${row.nombres || 'fila sin nombre'}): debe tener entre 8 y 12 caracteres.`;
+        setSaveError(message);
+        setConflictState(null);
+        onToast({
+          type: 'error',
+          title: 'Campos requeridos incompletos',
+          description: message,
+        });
+        if (typeof document !== 'undefined') {
+          const escapedId =
+            typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+              ? CSS.escape(row.id)
+              : row.id.replace(/"/g, '\\"');
+          document
+            .querySelector(`tr[data-row-id="${escapedId}"]`)
+            ?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        }
+        return;
+      }
     }
 
     setSaving(true);
@@ -500,6 +526,7 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
           fecha,
           contratista,
           actividad: cfg?.fixedActivity ?? row.actividad,
+          ...(row.dni !== undefined ? { dni: String(row.dni).trim() } : {}),
         };
       });
 
@@ -648,7 +675,7 @@ export const OperationsTab: React.FC<OperationsTabProps> = ({
             onClick={() =>
               void (isApSchema
                 ? downloadApExcelTemplate(groupCatalogs)
-                : downloadGeneralExcelTemplate(groupCatalogs, activeGroup))
+                : downloadGeneralExcelTemplate(groupCatalogs, activeGroup, contratista))
             }
             disabled={loadingTurn || saving}
             className="tactile-btn inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"

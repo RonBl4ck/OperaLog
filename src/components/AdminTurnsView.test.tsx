@@ -416,4 +416,61 @@ describe('AdminTurnsView inline cell editing and yellow highlight', () => {
 
     expect(screen.getByText('APPA: 1 reg.')).toBeTruthy();
   });
+
+  it('shows DNI column right after Nombres only when ALFACO is present or selected', () => {
+    const { rerender } = render(
+      <AdminTurnsView
+        fecha="2026-11-13"
+        onFechaChange={vi.fn()}
+        contratas={['ALFA', 'BETA', 'ALFACO']}
+        rows={sampleRows}
+        loading={false}
+        onRefresh={vi.fn()}
+        selectedContrata="ALL"
+        onSelectedContrataChange={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: 'DNI' })).toBeNull();
+
+    const rowsWithAlfaco: TurnRow[] = [
+      ...sampleRows,
+      {
+        id: 'alf-1',
+        fecha: '2026-11-13',
+        contratista: 'ALFACO',
+        frente: 'RECLAMOS',
+        nombres: 'Diego Alfaco',
+        dni: '01234567',
+        usuario_ssam: 'DALFACO',
+        celular: '999777666',
+        actividad: 'RECLAMISTA',
+        skill: 'TOMA',
+        horario: '07:00 - 15:00',
+      },
+    ];
+
+    rerender(
+      <AdminTurnsView
+        fecha="2026-11-13"
+        onFechaChange={vi.fn()}
+        contratas={['ALFA', 'BETA', 'ALFACO']}
+        rows={rowsWithAlfaco}
+        loading={false}
+        onRefresh={vi.fn()}
+        selectedContrata="ALL"
+        onSelectedContrataChange={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    const headers = Array.from(screen.getByRole('table').querySelectorAll('thead th')).map((th) =>
+      th.textContent?.trim(),
+    );
+    const nombresIdx = headers.indexOf('Nombres');
+    expect(nombresIdx).toBeGreaterThanOrEqual(0);
+    expect(headers[nombresIdx + 1]).toBe('DNI');
+    expect(screen.getByText('01234567')).toBeTruthy();
+  });
 });

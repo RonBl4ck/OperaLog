@@ -315,4 +315,94 @@ describe('excelTemplate', () => {
     expect(sheet.getRow(3).getCell(2).value).toBe('AP');
     expect(sheet.getRow(4).getCell(2).value).toBe('BT');
   });
+
+  it('includes DNI right after Nombres with text format for ALFACO templates and omits it for Supervisores CAPA', async () => {
+    const front = getFront('RECLAMOS');
+    const singleWb = buildExcelTemplateWorkbook(front, sampleCatalogs, 'BT', 'ALFACO');
+    const recSheet = singleWb.getWorksheet('Reclamos')!;
+    expect((recSheet.getRow(1).values as Array<string | undefined>).slice(1)).toEqual([
+      'Nombres',
+      'DNI',
+      'Usuario SSAM',
+      'Celular',
+      'Skill',
+      'Horario',
+    ]);
+    expect(recSheet.getColumn(2).numFmt).toBe('@');
+    recSheet.addRow(['Juan Perez', '01234567', 'JPEREZ', '999111222', 'RECLAMO_DOMICILIARIO', '07:00 - 15:00']);
+
+    const singleBuf = (await singleWb.xlsx.writeBuffer()) as ArrayBuffer;
+    const parsedSingle = parseExcelWorkbook(
+      singleBuf,
+      front,
+      { fecha: '2026-12-22', contratista: 'ALFACO' },
+      sampleCatalogs,
+      'BT',
+    );
+    expect(parsedSingle[0]).toMatchObject({
+      nombres: 'Juan Perez',
+      dni: '01234567',
+      usuario_ssam: 'JPEREZ',
+      celular: '999111222',
+      skill: 'RECLAMO_DOMICILIARIO',
+      horario: '07:00 - 15:00',
+    });
+
+    const generalWb = buildGeneralExcelTemplateWorkbook(sampleCatalogs, 'BT', 'ALFACO');
+    expect(
+      (generalWb.getWorksheet('Coordinadores')!.getRow(1).values as Array<string | undefined>).slice(1),
+    ).toEqual(['Nombres', 'DNI', 'Celular', 'Horario']);
+    expect(
+      (generalWb.getWorksheet('Localizadores')!.getRow(1).values as Array<string | undefined>).slice(1),
+    ).toEqual(['Nombres', 'DNI', 'Celular', 'Horario']);
+    expect(
+      (generalWb.getWorksheet('Despachadores')!.getRow(1).values as Array<string | undefined>).slice(1),
+    ).toEqual(['Nombres', 'DNI', 'Celular', 'Actividad', 'Horario']);
+    expect(
+      (generalWb.getWorksheet('Supervisores CAPA')!.getRow(1).values as Array<string | undefined>).slice(1),
+    ).toEqual(['Nombres', 'Celular', 'Horario']);
+
+    const otherWb = buildGeneralExcelTemplateWorkbook(sampleCatalogs, 'BT', 'ALFA');
+    expect(
+      (otherWb.getWorksheet('Reclamos')!.getRow(1).values as Array<string | undefined>).slice(1),
+    ).toEqual(['Nombres', 'Usuario SSAM', 'Celular', 'Skill', 'Horario']);
+  });
+
+  it('includes DNI column in Admin Excel export only when ALFACO rows are present', () => {
+    const frontLabelMap = new Map<FrontType, string>([['RECLAMOS', 'Reclamos']]);
+    const rows: TurnRow[] = [
+      {
+        id: 'a1',
+        fecha: '2026-12-22',
+        contratista: 'ALFACO',
+        grupo: 'BT',
+        frente: 'RECLAMOS',
+        nombres: 'Mario Alfaco',
+        dni: '00123456',
+        usuario_ssam: 'MALFACO',
+        celular: '999888777',
+        actividad: 'RECLAMISTA',
+        skill: 'TOMA',
+        horario: '07:00 - 15:00',
+      },
+    ];
+    const wb = buildAdminTurnsExcelWorkbook(rows, frontLabelMap);
+    const sheet = wb.getWorksheet('Turnos')!;
+    expect((sheet.getRow(1).values as Array<string | undefined>).slice(1)).toEqual([
+      'Fecha',
+      'Grupo',
+      'Contratista',
+      'Frente',
+      'Nombres',
+      'DNI',
+      'Usuario SSAM',
+      'Celular',
+      'Actividad',
+      'Skill',
+      'Horario',
+    ]);
+    expect(sheet.getColumn(6).numFmt).toBe('@');
+    expect(sheet.getColumn(8).numFmt).toBe('@');
+    expect(sheet.getRow(2).getCell(6).value).toBe('00123456');
+  });
 });

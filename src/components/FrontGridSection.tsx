@@ -1,6 +1,13 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Clock, Download, Plus, Trash2, Upload } from 'lucide-react';
-import { CatalogItem, FrontConfig, FrontType, TurnRow } from '../types/operalog';
+import {
+  CatalogItem,
+  FrontConfig,
+  FrontType,
+  TurnRow,
+  isDniRequiredForFront,
+  isValidDni,
+} from '../types/operalog';
 import { createEmptyTurnRow } from '../services/gasClient';
 import { parseExcelPaste } from '../utils/pasteParser';
 import { downloadExcelTemplate, parseExcelWorkbook } from '../utils/excelTemplate';
@@ -23,6 +30,7 @@ function isRowBlank(row: TurnRow, fixedActivity: string | null): boolean {
   const act = fixedActivity && row.actividad === fixedActivity ? '' : row.actividad;
   return (
     row.nombres.trim() === '' &&
+    String(row.dni ?? '').trim() === '' &&
     row.usuario_ssam.trim() === '' &&
     row.celular.trim() === '' &&
     act.trim() === '' &&
@@ -90,6 +98,7 @@ export const FrontGridSection: React.FC<FrontGridSectionProps> = ({
   );
 
   const showActivityColumn = front.hasActivityDropdown || front.fixedActivity !== null;
+  const requireDni = isDniRequiredForFront(contratista, front.id);
 
   const handleAddRow = () => {
     if (readOnly) return;
@@ -112,7 +121,7 @@ export const FrontGridSection: React.FC<FrontGridSectionProps> = ({
     rowId: string,
     field: keyof Pick<
       TurnRow,
-      'nombres' | 'usuario_ssam' | 'celular' | 'actividad' | 'skill' | 'horario'
+      'nombres' | 'dni' | 'usuario_ssam' | 'celular' | 'actividad' | 'skill' | 'horario'
     >,
     value: string,
   ) => {
@@ -158,7 +167,7 @@ export const FrontGridSection: React.FC<FrontGridSectionProps> = ({
   };
 
   const handleDownloadTemplate = () => {
-    void downloadExcelTemplate(front, catalogs);
+    void downloadExcelTemplate(front, catalogs, undefined, contratista);
   };
 
   const handleExcelFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -330,6 +339,11 @@ export const FrontGridSection: React.FC<FrontGridSectionProps> = ({
                 <tr className="border-b bg-slate-50/50 text-[11px] font-semibold uppercase tracking-wider text-slate-500" style={{ borderColor: 'var(--pluz-border)' }}>
                   <th className="py-2 pl-4 pr-2 w-10">#</th>
                   <th className="py-2 px-2 min-w-[200px]">Nombres</th>
+                  {requireDni && (
+                    <th className="py-2 px-2 min-w-[130px]">
+                      DNI <span className="text-[#E63946]">*</span>
+                    </th>
+                  )}
                   {front.hasSsam && (
                     <th className="py-2 px-2 min-w-[140px]">
                       Usuario SSAM
@@ -351,6 +365,7 @@ export const FrontGridSection: React.FC<FrontGridSectionProps> = ({
               <tbody className="divide-y divide-slate-100">
                 {rows.map((row, idx) => {
                   const missingHorario = row.horario.trim() === '';
+                  const invalidDni = requireDni && !isValidDni(row.dni);
 
                   return (
                     <tr key={row.id} data-row-id={row.id} className="hover:bg-slate-50/60">
@@ -371,6 +386,28 @@ export const FrontGridSection: React.FC<FrontGridSectionProps> = ({
                           className={`${inputBaseClass} border-slate-200`}
                         />
                       </td>
+
+                      {requireDni && (
+                        <td className="py-1.5 px-2">
+                          <input
+                            type="text"
+                            value={row.dni ?? ''}
+                            disabled={readOnly}
+                            maxLength={12}
+                            aria-label={`DNI fila ${idx + 1} de ${front.label}`}
+                            aria-invalid={invalidDni}
+                            placeholder={readOnly ? '' : '8 a 12 caracteres'}
+                            onChange={(e) =>
+                              handleFieldChange(row.id, 'dni', e.target.value)
+                            }
+                            className={`${inputBaseClass} tabular-nums ${
+                              invalidDni
+                                ? 'border-[#E63946]/70 bg-red-50/30'
+                                : 'border-slate-200'
+                            }`}
+                          />
+                        </td>
+                      )}
 
                       {front.hasSsam && (
                         <td className="py-1.5 px-2">

@@ -2,6 +2,8 @@ import ExcelJS from 'exceljs';
 import * as XLSX from 'xlsx';
 import {
   getActiveFrontConfigs,
+  isDniContrata,
+  isDniRequiredForFront,
   matchesGroupCatalog,
   type CatalogItem,
   type FrontConfig,
@@ -14,6 +16,7 @@ import { generateRowId } from './pasteParser';
 
 export type TemplateFieldKey =
   | 'nombres'
+  | 'dni'
   | 'usuario_ssam'
   | 'celular'
   | 'actividad'
@@ -32,6 +35,9 @@ const HEADER_ALIASES: Record<string, TemplateFieldKey> = {
   nombres: 'nombres',
   nombre: 'nombres',
   apellidosynombres: 'nombres',
+  dni: 'dni',
+  documento: 'dni',
+  nrodocumento: 'dni',
   usuario_ssam: 'usuario_ssam',
   usuariossam: 'usuario_ssam',
   ssam: 'usuario_ssam',
@@ -92,10 +98,18 @@ function matchCatalogValue(rawValue: string, options: string[]): string {
 }
 
 /** Returns the ordered Excel column definitions for a given front. */
-export function getTemplateColumns(front: FrontConfig): TemplateColumnDef[] {
+export function getTemplateColumns(
+  front: FrontConfig,
+  options?: { includeDni?: boolean },
+): TemplateColumnDef[] {
+  const dniCols: TemplateColumnDef[] = options?.includeDni
+    ? [{ key: 'dni', header: 'DNI', width: 15 }]
+    : [];
+
   if (front.hasSsam) {
     return [
       { key: 'nombres', header: 'Nombres', width: 32 },
+      ...dniCols,
       { key: 'usuario_ssam', header: 'Usuario SSAM', width: 18 },
       { key: 'celular', header: 'Celular', width: 15 },
       { key: 'skill', header: 'Skill', width: 24 },
@@ -106,6 +120,7 @@ export function getTemplateColumns(front: FrontConfig): TemplateColumnDef[] {
   if (front.hasActivityDropdown) {
     return [
       { key: 'nombres', header: 'Nombres', width: 32 },
+      ...dniCols,
       { key: 'celular', header: 'Celular', width: 15 },
       { key: 'actividad', header: 'Actividad', width: 24 },
       { key: 'horario', header: 'Horario', width: 22 },
@@ -114,13 +129,17 @@ export function getTemplateColumns(front: FrontConfig): TemplateColumnDef[] {
 
   return [
     { key: 'nombres', header: 'Nombres', width: 32 },
+    ...dniCols,
     { key: 'celular', header: 'Celular', width: 15 },
     { key: 'horario', header: 'Horario', width: 22 },
   ];
 }
 
-export function getTemplateHeaders(front: FrontConfig): string[] {
-  return getTemplateColumns(front).map((col) => col.header);
+export function getTemplateHeaders(
+  front: FrontConfig,
+  options?: { includeDni?: boolean },
+): string[] {
+  return getTemplateColumns(front, options).map((col) => col.header);
 }
 
 interface CatalogRangeRef {
@@ -176,6 +195,7 @@ function appendFrontSheet(
   front: FrontConfig,
   catalogs: CatalogItem[],
   grupo?: UserGroupScope,
+  contratista?: string,
 ): void {
   const safeSheetName =
     front.label.replace(/[:\\/?*[\]]/g, '').slice(0, 31) || 'Plantilla';
@@ -183,7 +203,8 @@ function appendFrontSheet(
     views: [{ state: 'frozen', ySplit: 1 }],
   });
 
-  const columns = getTemplateColumns(front);
+  const includeDni = isDniRequiredForFront(contratista, front.id);
+  const columns = getTemplateColumns(front, { includeDni });
   sheet.columns = columns.map((c) => ({
     header: c.header,
     key: c.key,
@@ -238,6 +259,11 @@ function appendFrontSheet(
   );
   if (horarioRef) validationRefs.set('horario', horarioRef);
 
+  const dniColIdx = columns.findIndex((c) => c.key === 'dni') + 1;
+  if (dniColIdx > 0) {
+    sheet.getColumn(dniColIdx).numFmt = '@';
+  }
+
   const celularColIdx = columns.findIndex((c) => c.key === 'celular') + 1;
   if (celularColIdx > 0) {
     sheet.getColumn(celularColIdx).numFmt = '@';
@@ -266,11 +292,12 @@ export function buildExcelTemplateWorkbook(
   front: FrontConfig,
   catalogs: CatalogItem[],
   grupo?: UserGroupScope,
+  contratista?: string,
 ): ExcelJS.Workbook {
   const wb = new ExcelJS.Workbook();
   const pendingCols: PendingCatalogColumn[] = [];
 
-  appendFrontSheet(wb, pendingCols, front, catalogs, grupo);
+  appendFrontSheet(wb, pendingCols, front, catalogs, grupo, contratista);
   writeCatalogSheet(wb, pendingCols);
   return wb;
 }
@@ -279,13 +306,14 @@ export function buildExcelTemplateWorkbook(
 export function buildGeneralExcelTemplateWorkbook(
   catalogs: CatalogItem[],
   grupo?: UserGroupScope,
+  contratista?: string,
 ): ExcelJS.Workbook {
   const wb = new ExcelJS.Workbook();
   const pendingCols: PendingCatalogColumn[] = [];
 
   const templateFronts = getActiveFrontConfigs(catalogs, grupo);
   for (const front of templateFronts) {
-    appendFrontSheet(wb, pendingCols, front, catalogs, grupo);
+    appendFrontSheet(wb, pendingCols, front, catalogs, grupo, contratista);
   }
 
   writeCatalogSheet(wb, pendingCols);
@@ -315,8 +343,9 @@ export async function downloadExcelTemplate(
   front: FrontConfig,
   catalogs: CatalogItem[],
   grupo?: UserGroupScope,
+  contratista?: string,
 ): Promise<void> {
-  const wb = buildExcelTemplateWorkbook(front, catalogs, grupo);
+  const wb = buildExcelTemplateWorkbook(front, catalogs, grupo, contratista);
   const slug = front.id.toLowerCase().replace(/\s+/g, '_');
   await triggerWorkbookDownload(wb, `Plantilla_${slug}.xlsx`);
 }
@@ -325,8 +354,9 @@ export async function downloadExcelTemplate(
 export async function downloadGeneralExcelTemplate(
   catalogs: CatalogItem[],
   grupo?: UserGroupScope,
+  contratista?: string,
 ): Promise<void> {
-  const wb = buildGeneralExcelTemplateWorkbook(catalogs, grupo);
+  const wb = buildGeneralExcelTemplateWorkbook(catalogs, grupo, contratista);
   await triggerWorkbookDownload(wb, 'Plantilla_OperaLog.xlsx');
 }
 
@@ -343,7 +373,8 @@ function parseSheetRows(
   });
   if (rawRows.length === 0) return [];
 
-  const columns = getTemplateColumns(front);
+  const includeDni = isDniRequiredForFront(meta.contratista, front.id);
+  const columns = getTemplateColumns(front, { includeDni });
   const firstRowCells = rawRows[0].map((cell) => String(cell ?? '').trim());
   const detectedMapping = firstRowCells.map(
     (cell) => HEADER_ALIASES[normalizeToken(cell)] ?? null,
@@ -368,6 +399,7 @@ function parseSheetRows(
   for (const rowCells of dataRows) {
     const values: Record<TemplateFieldKey, string> = {
       nombres: '',
+      dni: '',
       usuario_ssam: '',
       celular: '',
       actividad: '',
@@ -394,6 +426,7 @@ function parseSheetRows(
       contratista: meta.contratista,
       frente: front.id,
       nombres: values.nombres,
+      ...(includeDni || values.dni !== '' ? { dni: values.dni } : {}),
       usuario_ssam: front.hasSsam ? values.usuario_ssam : '',
       celular: values.celular,
       actividad:
@@ -478,36 +511,68 @@ export function buildAdminTurnsExcelWorkbook(
     views: [{ state: 'frozen', ySplit: 1 }],
   });
 
-  const headers = [
-    'Fecha',
-    'Grupo',
-    'Contratista',
-    'Frente',
-    'Nombres',
-    'Usuario SSAM',
-    'Celular',
-    'Actividad',
-    'Skill',
-    'Horario',
-  ];
+  const includeDni = rows.some((r) => isDniContrata(r.contratista));
 
-  const minWidths = [12, 9, 15, 18, 28, 16, 14, 20, 24, 18];
+  const headers = includeDni
+    ? [
+        'Fecha',
+        'Grupo',
+        'Contratista',
+        'Frente',
+        'Nombres',
+        'DNI',
+        'Usuario SSAM',
+        'Celular',
+        'Actividad',
+        'Skill',
+        'Horario',
+      ]
+    : [
+        'Fecha',
+        'Grupo',
+        'Contratista',
+        'Frente',
+        'Nombres',
+        'Usuario SSAM',
+        'Celular',
+        'Actividad',
+        'Skill',
+        'Horario',
+      ];
+
+  const minWidths = includeDni
+    ? [12, 9, 15, 18, 28, 14, 16, 14, 20, 24, 18]
+    : [12, 9, 15, 18, 28, 16, 14, 20, 24, 18];
   const maxLengths = headers.map((h, i) => Math.max(h.length + 2, minWidths[i]));
 
   const dataRows = rows.map((row) => {
     const resolvedGroup = row.grupo || contrataGroupMap?.get(row.contratista) || 'BT';
-    const values = [
-      row.fecha || '',
-      resolvedGroup,
-      row.contratista || '',
-      frontLabelMap.get(row.frente) ?? row.frente ?? '',
-      row.nombres || '',
-      row.usuario_ssam || '',
-      row.celular || '',
-      row.actividad || '',
-      row.skill || '',
-      row.horario || '',
-    ];
+    const values = includeDni
+      ? [
+          row.fecha || '',
+          resolvedGroup,
+          row.contratista || '',
+          frontLabelMap.get(row.frente) ?? row.frente ?? '',
+          row.nombres || '',
+          row.dni || '',
+          row.usuario_ssam || '',
+          row.celular || '',
+          row.actividad || '',
+          row.skill || '',
+          row.horario || '',
+        ]
+      : [
+          row.fecha || '',
+          resolvedGroup,
+          row.contratista || '',
+          frontLabelMap.get(row.frente) ?? row.frente ?? '',
+          row.nombres || '',
+          row.usuario_ssam || '',
+          row.celular || '',
+          row.actividad || '',
+          row.skill || '',
+          row.horario || '',
+        ];
     values.forEach((val, idx) => {
       maxLengths[idx] = Math.min(42, Math.max(maxLengths[idx], val.length + 3));
     });
@@ -548,7 +613,12 @@ export function buildAdminTurnsExcelWorkbook(
   });
 
   sheet.getColumn(1).numFmt = '@';
-  sheet.getColumn(7).numFmt = '@';
+  if (includeDni) {
+    sheet.getColumn(6).numFmt = '@';
+    sheet.getColumn(8).numFmt = '@';
+  } else {
+    sheet.getColumn(7).numFmt = '@';
+  }
 
   return wb;
 }

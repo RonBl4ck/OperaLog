@@ -22,6 +22,7 @@ import {
   FRONT_CONFIGS,
   getActiveFrontConfigs,
   getGroupSchema,
+  isDniContrata,
   isOperationalTurnRow,
   matchesGroupCatalog,
   type CatalogItem,
@@ -62,6 +63,7 @@ type SortColumn =
   | 'grupo'
   | 'frente'
   | 'nombres'
+  | 'dni'
   | 'usuario_ssam'
   | 'celular'
   | 'actividad'
@@ -371,6 +373,33 @@ export const AdminTurnsView: React.FC<AdminTurnsViewProps> = ({
       return valA.localeCompare(valB, 'es', { sensitivity: 'base', numeric: true }) * multiplier;
     });
   }, [filteredRows, sortConfig, frontLabelMap, contrataGroupMap]);
+
+  const displayedStandardRows = useMemo(
+    () =>
+      showMixedSchemaTabs
+        ? sortedRows.filter((r) => getGroupSchema(resolveRowGroup(r)) !== 'AP')
+        : sortedRows,
+    [showMixedSchemaTabs, sortedRows, contrataGroupMap],
+  );
+
+  const showDniColumn = useMemo(
+    () =>
+      selectedContratas.some((c) => isDniContrata(c)) ||
+      displayedStandardRows.some((r) => isDniContrata(r.contratista)),
+    [selectedContratas, displayedStandardRows],
+  );
+
+  const visibleColumns = useMemo(() => {
+    if (!showDniColumn) return TABLE_COLUMNS;
+    const cols: { key: SortColumn; label: string }[] = [];
+    for (const col of TABLE_COLUMNS) {
+      cols.push(col);
+      if (col.key === 'nombres') {
+        cols.push({ key: 'dni', label: 'DNI' });
+      }
+    }
+    return cols;
+  }, [showDniColumn]);
 
   const handleSort = (column: SortColumn) => {
     setSortConfig((prev) => {
@@ -953,7 +982,7 @@ export const AdminTurnsView: React.FC<AdminTurnsViewProps> = ({
                     color: 'var(--pluz-muted)',
                   }}
                 >
-                  {TABLE_COLUMNS.map((col) => {
+                  {visibleColumns.map((col) => {
                     const isActive = sortConfig?.column === col.key;
                     const ariaSort = isActive
                       ? sortConfig.direction === 'asc'
@@ -985,10 +1014,7 @@ export const AdminTurnsView: React.FC<AdminTurnsViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y" style={{ borderColor: 'var(--pluz-border)' }}>
-                {(showMixedSchemaTabs
-                  ? sortedRows.filter((r) => getGroupSchema(resolveRowGroup(r)) !== 'AP')
-                  : sortedRows
-                ).map((row) => {
+                {displayedStandardRows.map((row) => {
                   const rowGroup = resolveRowGroup(row);
                   const groupStyle = GROUP_BADGE_STYLES[rowGroup] ?? {
                     bg: 'rgba(60, 90, 159, 0.1)',
@@ -1026,6 +1052,16 @@ export const AdminTurnsView: React.FC<AdminTurnsViewProps> = ({
                         'py-2 px-3 font-medium',
                         <span style={{ color: 'var(--pluz-ink)' }}>{row.nombres}</span>,
                       )}
+                      {showDniColumn &&
+                        renderEditableCell(
+                          row,
+                          'dni',
+                          rowGroup,
+                          'py-2 px-3 font-mono text-xs',
+                          <span style={{ color: 'var(--pluz-muted)' }}>
+                            {row.dni || '—'}
+                          </span>,
+                        )}
                       {renderEditableCell(
                         row,
                         'usuario_ssam',

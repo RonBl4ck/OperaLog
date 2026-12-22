@@ -705,4 +705,91 @@ describe('OperationsTab cache persistence across tab switches', () => {
       expect(afterSaveEvent.defaultPrevented).toBe(false);
     });
   });
+
+  it('requires DNI (8-12 chars) for ALFACO on the 6 fronts, excludes Supervisores CAPA, and blocks saving until valid', async () => {
+    const alfacoUser: UserSession = {
+      usuario: 'alfaco.user',
+      rol: 'CONTRATA',
+      contratista: 'ALFACO',
+      nombre_mostrar: 'ALFACO Operador',
+      grupo: 'BT',
+    };
+    const initialRows: TurnRow[] = [
+      {
+        id: 'alf-coord-1',
+        fecha: todayIso,
+        contratista: 'ALFACO',
+        frente: 'COORDINADORES',
+        nombres: 'Ana Coord',
+        dni: '',
+        usuario_ssam: '',
+        celular: '999000111',
+        actividad: '',
+        skill: '',
+        horario: '07:00 - 15:00',
+      },
+      {
+        id: 'alf-capa-1',
+        fecha: todayIso,
+        contratista: 'ALFACO',
+        frente: 'SUPERVISORES CAPA',
+        nombres: 'Luis Capa',
+        usuario_ssam: '',
+        celular: '999000222',
+        actividad: '',
+        skill: '',
+        horario: '07:00 - 15:00',
+      },
+    ];
+
+    vi.spyOn(gasClient, 'getTurn').mockResolvedValue(initialRows);
+    const saveTurnSpy = vi.spyOn(gasClient, 'saveTurn').mockResolvedValue({
+      ok: true,
+      savedCount: 2,
+      rows: initialRows.map((r) =>
+        r.id === 'alf-coord-1' ? { ...r, dni: '12345678' } : r,
+      ),
+    });
+    const onToast = vi.fn();
+
+    render(
+      <OperationsTab
+        user={alfacoUser}
+        catalogs={[]}
+        initialFecha={todayIso}
+        onToast={onToast}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('Ana Coord')).toBeTruthy();
+    });
+
+    // DNI input shown for Coordinadores, NOT for Supervisores CAPA
+    const dniInput = screen.getByLabelText('DNI fila 1 de Coordinadores') as HTMLInputElement;
+    expect(dniInput).toBeTruthy();
+    expect(screen.queryByLabelText('DNI fila 1 de Supervisores CAPA')).toBeNull();
+
+    // 1. Empty DNI blocks save
+    fireEvent.click(screen.getByRole('button', { name: /Guardar Turno/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('Falta ingresar DNI en Coordinadores');
+    });
+    expect(saveTurnSpy).not.toHaveBeenCalled();
+
+    // 2. Short DNI (< 8 chars) blocks save
+    fireEvent.change(dniInput, { target: { value: '1234567' } });
+    fireEvent.click(screen.getByRole('button', { name: /Guardar Turno/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('debe tener entre 8 y 12 caracteres');
+    });
+    expect(saveTurnSpy).not.toHaveBeenCalled();
+
+    // 3. Valid DNI (8 chars) allows save
+    fireEvent.change(dniInput, { target: { value: '12345678' } });
+    fireEvent.click(screen.getByRole('button', { name: /Guardar Turno/i }));
+    await waitFor(() => {
+      expect(saveTurnSpy).toHaveBeenCalledTimes(1);
+    });
+  });
 });

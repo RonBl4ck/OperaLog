@@ -92,4 +92,63 @@ describe('parseExcelPaste', () => {
     expect(rows[0].horario).toBe('08:00-17:00');
     expect(rows[1].nombres).toBe('Luis Vega');
   });
+
+  it('parses ALFACO pastes with DNI right after Nombres on required fronts', () => {
+    const alfacoMeta = { fecha: '2026-12-22', contratista: 'ALFACO' };
+
+    const reclamos = parseExcelPaste(
+      'Juan Perez\t01234567\tjperez\t999111222\tTOMA\t07:00 - 15:00',
+      getFront('RECLAMOS'),
+      alfacoMeta,
+    );
+    expect(reclamos[0]).toMatchObject({
+      nombres: 'Juan Perez',
+      dni: '01234567',
+      usuario_ssam: 'jperez',
+      celular: '999111222',
+      actividad: 'RECLAMISTA',
+      skill: 'TOMA',
+      horario: '07:00 - 15:00',
+    });
+
+    const desp = parseExcelPaste(
+      'Carlos Ruiz\tCE123456789\t912345678\tRECLAMO\t07:00 - 15:00',
+      getFront('DESPACHADORES'),
+      alfacoMeta,
+    );
+    expect(desp[0]).toMatchObject({
+      nombres: 'Carlos Ruiz',
+      dni: 'CE123456789',
+      celular: '912345678',
+      actividad: 'RECLAMO',
+      horario: '07:00 - 15:00',
+    });
+
+    const coord = parseExcelPaste(
+      'Ana Torres\t44556677\t955444333\t08:00 - 17:00',
+      getFront('COORDINADORES'),
+      alfacoMeta,
+    );
+    expect(coord[0]).toMatchObject({
+      nombres: 'Ana Torres',
+      dni: '44556677',
+      celular: '955444333',
+      horario: '08:00 - 17:00',
+    });
+  });
+
+  it('does NOT expect DNI for ALFACO SUPERVISORES CAPA', () => {
+    const alfacoMeta = { fecha: '2026-12-22', contratista: 'ALFACO' };
+    const rows = parseExcelPaste(
+      'Lucia Paredes\t987654322\t06:00 - 22:00',
+      getFront('SUPERVISORES CAPA'),
+      alfacoMeta,
+    );
+    expect(rows[0]).toMatchObject({
+      nombres: 'Lucia Paredes',
+      celular: '987654322',
+      horario: '06:00 - 22:00',
+    });
+    expect(rows[0].dni).toBeUndefined();
+  });
 });

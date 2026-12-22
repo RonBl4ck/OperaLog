@@ -1192,6 +1192,7 @@ export function createEmptyTurnRow(
     actividad: fixedActivity ?? '',
     skill: '',
     horario: '',
+    dni: '',
   };
 }
 
