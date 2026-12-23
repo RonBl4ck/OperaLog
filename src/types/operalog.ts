@@ -79,7 +79,31 @@ export function resolveStaffSsam(
 ): string {
   const clean = String(dni ?? '').trim();
   if (!clean || !directory) return '';
-  return String(directory[clean] ?? '').trim();
+
+  const exact = directory[clean];
+  if (exact) return String(exact).trim();
+
+  const upper = clean.toUpperCase();
+  const upperMatch = directory[upper];
+  if (upperMatch) return String(upperMatch).trim();
+
+  if (/^\d+$/.test(clean)) {
+    const padded8 = clean.length < 8 ? clean.padStart(8, '0') : clean;
+    if (directory[padded8]) return String(directory[padded8]).trim();
+
+    const stripped = clean.replace(/^0+/, '') || '0';
+    if (directory[stripped]) return String(directory[stripped]).trim();
+
+    for (const [key, val] of Object.entries(directory)) {
+      const k = key.trim();
+      if (/^\d+$/.test(k) && (k.replace(/^0+/, '') || '0') === stripped) {
+        const trimmedVal = String(val ?? '').trim();
+        if (trimmedVal) return trimmedVal;
+      }
+    }
+  }
+
+  return '';
 }
 
 export function inferTurnoFromHorario(horario: string): 'DIA' | 'NOCHE' | '' {

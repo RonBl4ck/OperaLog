@@ -5,6 +5,7 @@ import {
   groupApRowsByCuadrilla,
   inferTurnoFromHorario,
   parseAdminEditedFields,
+  resolveStaffSsam,
   type TurnRow,
 } from './operalog';
 
@@ -134,5 +135,32 @@ describe('AP group schema helpers', () => {
     expect(groups[1].cuadrillaId).toBeNull();
     expect(groups[1].leader.id).toBe('4');
     expect(groups[1].members).toEqual([]);
+  });
+});
+
+describe('resolveStaffSsam', () => {
+  it('matches exact DNI values', () => {
+    expect(resolveStaffSsam('40610898', { '40610898': 'C406108982' })).toBe('C406108982');
+  });
+
+  it('matches leading-zero DNI input against unpadded directory key', () => {
+    expect(resolveStaffSsam('09265838', { '9265838': 'C092658381' })).toBe('C092658381');
+  });
+
+  it('matches unpadded DNI input against zero-padded directory key', () => {
+    expect(resolveStaffSsam('9265838', { '09265838': 'C092658381' })).toBe('C092658381');
+  });
+
+  it('matches multi-leading-zero numeric CE against stripped or 8-digit padded directory keys', () => {
+    expect(resolveStaffSsam('001234567', { '1234567': 'C012345671' })).toBe('C012345671');
+    expect(resolveStaffSsam('001234567', { '01234567': 'C012345672' })).toBe('C012345672');
+  });
+
+  it('matches alphanumeric CE case-insensitively', () => {
+    expect(resolveStaffSsam('ce123456789', { CE123456789: 'C123456789' })).toBe('C123456789');
+  });
+
+  it('returns empty string for unknown DNI', () => {
+    expect(resolveStaffSsam('99998888', { '40610898': 'C406108982' })).toBe('');
   });
 });

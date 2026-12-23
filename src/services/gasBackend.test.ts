@@ -1150,4 +1150,61 @@ describe('Supervisores PLUZ backend (Sup_Config, Sup_Perfiles, Sup_Programacion,
     expect(alfaSave.ok).toBe(true);
     expect((alfaSave.rows as Array<Record<string, unknown>>)[0].usuario_ssam).toBe('ALFA_MANUAL');
   });
+
+  it('matches leading-zero DNIs when Maestro_Personal stores them without leading zeros', () => {
+    const today = formatDateIso(new Date());
+    const harness = createGasHarness({
+      userRows: [
+        ['alfaco.user', '1234', 'CONTRATA', 'ALFACO', 'ALFACO', 'TRUE', 'BT', 'FALSE'],
+      ],
+      staffRows: [
+        ['contratista', 'dni', 'usuario_sap', 'nombres', 'rol', 'activo'],
+        ['ALFACO', 9265838, 'C092658381', 'GUILLERMO CASTRO', 'Jefe cuadrilla', 'TRUE'],
+        ['ALFACO', '9906012', 'C099060121', 'NESTOR TALAVERA', 'Jefe cuadrilla', 'TRUE'],
+      ],
+    });
+
+    const dirRes = harness.callGet({ action: 'getStaffDirectory', contratista: 'ALFACO' });
+    expect(dirRes.ok).toBe(true);
+    expect(dirRes.directory).toEqual({
+      '09265838': 'C092658381',
+      '09906012': 'C099060121',
+    });
+
+    const saveRes = harness.callPost({
+      action: 'saveTurn',
+      rol: 'CONTRATA',
+      usuario: 'alfaco.user',
+      contratista: 'ALFACO',
+      fecha: today,
+      rows: [
+        {
+          id: 'lz-1',
+          frente: 'RECLAMOS',
+          nombres: 'Guillermo',
+          dni: '09265838',
+          usuario_ssam: '',
+          celular: '999',
+          actividad: 'RECLAMISTA',
+          skill: 'TOMA',
+          horario: '07:00 - 15:00',
+        },
+        {
+          id: 'lz-2',
+          frente: 'RECLAMOS',
+          nombres: 'Nestor',
+          dni: '09906012',
+          usuario_ssam: '',
+          celular: '998',
+          actividad: 'RECLAMISTA',
+          skill: 'TOMA',
+          horario: '07:00 - 15:00',
+        },
+      ],
+    });
+    expect(saveRes.ok).toBe(true);
+    const savedRows = saveRes.rows as Array<Record<string, unknown>>;
+    expect(savedRows.find((r) => r.id === 'lz-1')?.usuario_ssam).toBe('C092658381');
+    expect(savedRows.find((r) => r.id === 'lz-2')?.usuario_ssam).toBe('C099060121');
+  });
 });

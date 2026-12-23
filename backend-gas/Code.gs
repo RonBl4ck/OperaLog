@@ -318,15 +318,57 @@ function getOptionalSheet(name) {
   return ss ? ss.getSheetByName(name) : null;
 }
 
+function normalizeStaffDniKey(raw) {
+  const clean = String(raw || '').trim().toUpperCase();
+  if (!clean) return '';
+  if (/^\d+$/.test(clean) && clean.length < 8) {
+    return '00000000'.slice(clean.length) + clean;
+  }
+  return clean;
+}
+
+function stripNumericLeadingZeros(raw) {
+  const clean = String(raw || '').trim();
+  if (/^\d+$/.test(clean)) {
+    return clean.replace(/^0+/, '') || '0';
+  }
+  return '';
+}
+
+function lookupStaffSap(dni, staffLookup) {
+  const clean = String(dni || '').trim().toUpperCase();
+  if (!clean || !staffLookup) return '';
+  const map = staffLookup.map || {};
+  if (Object.prototype.hasOwnProperty.call(map, clean) && map[clean]) {
+    return map[clean];
+  }
+  if (/^\d+$/.test(clean)) {
+    const canonical = normalizeStaffDniKey(clean);
+    if (canonical && Object.prototype.hasOwnProperty.call(map, canonical) && map[canonical]) {
+      return map[canonical];
+    }
+    const stripped = stripNumericLeadingZeros(clean);
+    const numericMap = staffLookup.numericMap || {};
+    if (stripped && Object.prototype.hasOwnProperty.call(numericMap, stripped) && numericMap[stripped]) {
+      return numericMap[stripped];
+    }
+  }
+  return '';
+}
+
 function loadStaffSapMap(contratista) {
   const sheet = getOptionalSheet(SHEETS.MAESTRO_PERSONAL);
   if (!sheet) {
-    return { exists: false, map: {} };
+    return { exists: false, map: {}, numericMap: {} };
   }
-  const data = sheet.getDataRange().getValues();
+  const range = sheet.getDataRange();
+  const data = range.getValues();
   if (!data || data.length < 2) {
-    return { exists: true, map: {} };
+    return { exists: true, map: {}, numericMap: {} };
   }
+  const displayData = typeof range.getDisplayValues === 'function'
+    ? range.getDisplayValues()
+    : null;
   const headers = data[0].map(h => String(h || '').trim().toLowerCase().replace(/\s+/g, '_'));
   const dniIdx = headers.indexOf('dni');
   const sapIdx = headers.indexOf('usuario_sap') !== -1
@@ -336,11 +378,12 @@ function loadStaffSapMap(contratista) {
   const activoIdx = headers.indexOf('activo');
 
   if (dniIdx === -1 || sapIdx === -1) {
-    return { exists: true, map: {} };
+    return { exists: true, map: {}, numericMap: {} };
   }
 
   const targetContrata = String(contratista || '').trim().toUpperCase();
   const map = {};
+  const numericMap = {};
   for (let i = 1; i < data.length; i++) {
     const row = data[i];
     if (activoIdx !== -1 && String(row[activoIdx] || '').trim().toUpperCase() === 'FALSE') {
@@ -352,13 +395,19 @@ function loadStaffSapMap(contratista) {
         continue;
       }
     }
-    const cleanDni = String(row[dniIdx] || '').trim();
+    const displayDni = displayData && displayData[i] ? String(displayData[i][dniIdx] || '').trim() : '';
+    const rawDni = displayDni || String(row[dniIdx] || '').trim();
+    const canonicalDni = normalizeStaffDniKey(rawDni);
     const cleanSap = String(row[sapIdx] || '').trim();
-    if (cleanDni && cleanSap && !Object.prototype.hasOwnProperty.call(map, cleanDni)) {
-      map[cleanDni] = cleanSap;
+    if (canonicalDni && cleanSap && !Object.prototype.hasOwnProperty.call(map, canonicalDni)) {
+      map[canonicalDni] = cleanSap;
+    }
+    const stripped = stripNumericLeadingZeros(rawDni);
+    if (stripped && cleanSap && !Object.prototype.hasOwnProperty.call(numericMap, stripped)) {
+      numericMap[stripped] = cleanSap;
     }
   }
-  return { exists: true, map };
+  return { exists: true, map, numericMap };
 }
 
 function getOrCreateArchiveSheet() {
@@ -1089,7 +1138,7 @@ function doPost(e) {
         const rowId = item.id || `${normalizedFecha}_${contratista}_${item.frente}_${idx + 1}`;
         const cleanDni = String(item.dni || '').trim();
         const resolvedSsam = staffLookup && staffLookup.exists
-          ? (cleanDni && staffLookup.map[cleanDni] ? staffLookup.map[cleanDni] : '')
+          ? lookupStaffSap(cleanDni, staffLookup)
           : (item.usuario_ssam || '');
         const fieldMap = {
           id: rowId,
